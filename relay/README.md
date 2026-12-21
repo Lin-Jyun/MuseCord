@@ -1,0 +1,68 @@
+# musecord-relay（Cloudflare Worker）
+
+MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都只**主動連出**到這個 Worker，電腦不開任何對外埠。
+狀態存在一個 SQLite Durable Object（免費方案可用）。
+
+## 端點
+
+所有請求都要 `Authorization: Bearer <token>`，daemon 端用 `DAEMON_TOKEN`，Muse 端用 `MUSE_TOKEN`。回應一律 `Cache-Control: no-store`。
+
+| 端點 | 誰用 | Body / Query | 回應 |
+| :--- | :--- | :--- | :--- |
+| `POST /daemon/inbox` | MuseCord | `{ messages: MuseInboundMessage[] }`（1–50 則，每則 ≤ 32KB） | `{ accepted: string[], duplicates: string[], rejected: string[] }` |
+| `GET /daemon/outbox?limit=20` | MuseCord | — | `{ items: OutboxItem[] }`（見下方形狀） |
+| `POST /daemon/outbox/ack` | MuseCord | `{ ids: number[] }` | `{ acked }` |
+| `GET /daemon/health` | MuseCord | — | `{ ok, protocol_version: 3, features: string[], inbox_pending, inbox_claimed, admin_pending, outbox, muse_last_seen_at }`（v0.3.0 daemon 用 `protocol_version` 偵測舊 Worker） |
+| `POST /daemon/admin` | MuseCord | `{ request_id: "adm_<uuid>", action: "list"\|"forget"\|"sync_policy", target?: string (forget 必填, ≤500), policy?: object }` | `{ ok, request_id, duplicate }`；**獨立的 `admin_queue`，不進聊天 inbox** |
+| `POST /muse/claim` | Muse | `{ max?: 1–10 (5), lease_seconds?: 15–600 (120) }` | `{ messages: [MuseInboundMessage & { claim: { attempt, lease_until } }] }`；每則自動寫入 `progress`（`stage: "claimed"`） |
+| `POST /muse/reply` | Muse | `{ source_message_id, content?, tool_calls?: Array<{ name, args }>, memory_proposals?: Array<{ content, scope_hint? }> }` | `{ ok }`；**同一則只接受第一次，之後 409** |
+| `POST /muse/typing` | Muse | `{ source_message_id }` | `{ ok }` |
+| `POST /muse/progress` | Muse | `{ source_message_id, stage: "thinking"\|"searching"\|"drafting", label?: string }` | `{ ok }`；同來源只保留最新一筆未拉取 `progress`；已 `done`／`expired` 靜默回 `{ ok }` |
+| `POST /muse/admin/claim` | Muse | `{ max?: 1–10 (5) }` | `{ tasks: [{ kind: "memory_admin", request_id, action, target?, policy, claim }] }`；租約 120 秒、最多 3 次，10 分鐘未領取自動回報 `not_supported` |
+| `POST /muse/admin/result` | Muse | `{ request_id, ok: boolean, detail?: string (≤4000), data?: unknown }` | `{ ok }`；只接受 `admin_queue` 中的任務，完成後標記 `done` 且永不送往 Discord |
+| `POST /muse/ack` | Muse | `{ source_message_id }`（決定不回覆） | `{ ok }`；寫入一筆 `ack` outbox；若該訊息已有回覆紀錄則不再寫 `ack` |
+| `GET /muse/health` | Muse | — | 同 daemon health |
+
+`MuseInboundMessage` 欄位：`messageId, channelId, guildId, authorId, authorDisplayName, isDM, trustScope ("owner"|"friend"|"public"), conversationKey, content, timestamp, persona ({ id, name, emoji, prompt } | null)`；v0.3.0 另可帶 `visibility`、`privacyContext`、`memoryPolicy`。`/daemon/inbox` 會以 400 拒絕 `kind: "memory_admin"`（管理任務只走 `/daemon/admin`，舊 watcher 的 `/muse/claim` 永遠看不到）。
+
+### 回覆 `tool_calls`（v0.3.0，選填）
+
+`POST /muse/reply` 可帶 `tool_calls`（最多 10 個）：
+```json
+{
+  "source_message_id": "800000000000000001",
+  "content": "幫你點歌囉",
+  "tool_calls": [
+    { "name": "music.play", "args": { "query": "周杰倫 晴天" } },
+    { "name": "music.volume", "args": { "volume": 60 } }
+  ]
+}
+```
+- `name` 只允許：`music.play`、`music.pause`、`music.resume`、`music.skip`、`music.stop`、`music.volume`。
+- `args` 必須是 JSON-serializable 的 plain object；整包 `tool_calls` 必須是陣列且 ≤ 10 項，格式錯誤一律 `400`。
+- `content` ≤ 20000 字；只有當 `tool_calls` 非空時，`content` 才可為空或省略（否則 `400`，維持舊版必填行為）。
+
+### Outbox item 形狀（`GET /daemon/outbox`）
+
+| `type` | 欄位 | 說明 |
+| :--- | :--- | :--- |
+| `reply` | `{ id, type, source_message_id, content, tool_calls?, memory_proposals? }` | `content` 為回覆文字；有工具呼叫時附 `tool_calls`，有記憶提議時附 `memory_proposals`（daemon 只在該訊息 `allowWrite` 時收錄），其餘情況省略。 |
+| `typing` | `{ id, type, source_message_id }` | 舊行為不變。 |
+| `progress` | `{ id, type, source_message_id, stage, label? }` | `stage` 為 `claimed`（claim 自動寫入）／`thinking`／`searching`／`drafting`；`label` 選填 ≤ 60 字（前後空白去除、控制字元移除）。同一來源最多保留最新一筆未拉取進度（刪舊插新）。 |
+| `admin_result` | `{ id, type, source_message_id (= request_id), ok, detail?, data? }` | 只由 `admin_queue` 任務產生（含逾時／`not_supported` 自動回報）；`detail` ≤ 4000 字、`data` 為 JSON 值。結果僅供 App 讀取，絕不進 Discord。 |
+| `ack` | `{ id, type, source_message_id }` | Muse 決定不回覆；daemon 據此刪除進度佔位訊息。同一訊息只會有一筆。 |
+| `expired` | `{ id, type, source_message_id }` | 訊息領取達 5 次仍未處理而過期時發出一次（同一來源去重）；daemon 據此把佔位訊息改為逾時提示。 |
+
+- `progress` 與 `admin_result` 的結構化欄位序列化存於既有 `outbox.content` 欄；`reply.tool_calls`／`reply.memory_proposals` 存於可為空的 `outbox.tool_calls`／`outbox.memory_proposals` 欄（Worker 啟動時以安全 `ALTER TABLE` 自動遷移舊 Durable Object，無需手動重建）。
+- **向後相容**：舊版 Muse watcher 仍可照常 `claim`／`reply`／`ack`；舊版 daemon 會忽略不認識的 outbox item 類型與新增欄位並照常 ack。`museClaim` 自動產生的 `progress` 讓未更新 watcher 也能立即顯示已領取。既有 `reply`／`typing` 行為不變。
+- 被 claim 的訊息在租約到期前不會再交給 Muse；租約到期會重新排隊，第 5 次仍未處理就作廢。回覆、ack 或 admin_result 之後，訊息內容立即從 Worker 刪除；任何 inbox／outbox 資料最多保留 24 小時。
+
+## 部署（一次性）
+```powershell
+cd relay
+npm install
+npx wrangler login          # 瀏覽器登入 Cloudflare（免費帳號即可）
+npx wrangler deploy         # 印出網址：https://musecord-relay.<你的子網域>.workers.dev
+npx wrangler secret put DAEMON_TOKEN   # 貼上 MuseCord「複製 Worker 用 DAEMON_TOKEN」
+npx wrangler secret put MUSE_TOKEN     # 貼上 MuseCord「複製 Worker 用 MUSE_TOKEN」
+```

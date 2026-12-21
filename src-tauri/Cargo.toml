@@ -1,0 +1,37 @@
+[package]
+name = "musecord"
+version = "0.3.2"
+description = "MuseCord — Windows 桌面版 Discord × Muse 控制台"
+authors = ["MuseCord"]
+edition = "2021"
+
+[lib]
+name = "musecord_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+keyring = { version = "3", features = ["windows-native"] }
+getrandom = "0.2"
+arboard = "3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+sha2 = "0.11"
+hex = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+url = "2"
+time = { version = "0.3", features = ["formatting"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Memory"] }

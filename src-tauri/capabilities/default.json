@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "MuseCord 最小權限設定：僅允許前端監聽事件與基本視窗聚焦，不開放 shell/fs/http 外掛。",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-set-focus",
+    "core:window:allow-show"
+  ]
+}

@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+relay/node_modules/
+src-tauri/resources/music-engine/node_modules/
+
+# Build outputs & caches
+dist/
+build/
+.vite/
+src-tauri/target/
+sidecar/music-engine/dist/
+
+# Large prebuilt binaries (distributed via GitHub Releases, not Git)
+src-tauri/binaries/*.exe
+src-tauri/resources/music-engine/node.exe
+*.exe
+*.msi
+*.sig
+*.dmg
+*.AppImage
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+.dev.vars
+*.pem
+*.key
+*.pfx
+config.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/

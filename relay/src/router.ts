@@ -1,0 +1,106 @@
+// HTTP layer (auth, routing, body limits, error mapping). Kept free of Workers-only imports so it can be tested in Node.
+import { HubError } from './hub.ts';
+
+export interface RouterEnv {
+  DAEMON_TOKEN?: string;
+  MUSE_TOKEN?: string;
+}
+export type HubCall = (op: string, body: unknown, limit: number) => Promise<unknown>;
+
+export const MAX_BODY = 1_000_000;
+
+const ROUTES: Record<string, { role: 'daemon' | 'muse'; op: string }> = {
+  'POST /daemon/inbox': { role: 'daemon', op: 'daemon.inbox' },
+  'GET /daemon/outbox': { role: 'daemon', op: 'daemon.outbox' },
+  'POST /daemon/outbox/ack': { role: 'daemon', op: 'daemon.ack' },
+  'GET /daemon/health': { role: 'daemon', op: 'health' },
+  'POST /daemon/admin': { role: 'daemon', op: 'daemon.admin' },
+  'POST /muse/claim': { role: 'muse', op: 'muse.claim' },
+  'POST /muse/reply': { role: 'muse', op: 'muse.reply' },
+  'POST /muse/typing': { role: 'muse', op: 'muse.typing' },
+  'POST /muse/progress': { role: 'muse', op: 'muse.progress' },
+  'POST /muse/admin/claim': { role: 'muse', op: 'muse.adminClaim' },
+  'POST /muse/admin/result': { role: 'muse', op: 'muse.adminResult' },
+  'POST /muse/ack': { role: 'muse', op: 'muse.ack' },
+  'GET /muse/health': { role: 'muse', op: 'health' },
+};
+
+export const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+  });
+
+async function sha256(s: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+}
+
+/** Constant-time compare of SHA-256 digests (always equal length). */
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+export async function authorized(req: Request, expected: string | undefined): Promise<boolean> {
+  if (!expected || expected.length < 32) return false;
+  const m = /^Bearer\s+(.+)$/i.exec(req.headers.get('authorization') ?? '');
+  if (!m) return false;
+  return equalBytes(await sha256(m[1]), await sha256(expected));
+}
+
+/** Read at most `max` bytes regardless of Content-Length / chunked encoding. */
+export async function readLimited(req: Request, max = MAX_BODY): Promise<string | null> {
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size);
+  let off = 0;
+  for (const p of parts) {
+    all.set(p, off);
+    off += p.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
+export async function handle(req: Request, env: RouterEnv, call: HubCall): Promise<Response> {
+  const url = new URL(req.url);
+  const route = ROUTES[`${req.method} ${url.pathname}`];
+  if (!route) return json(404, { error: 'not_found' });
+  if (env.DAEMON_TOKEN && env.DAEMON_TOKEN === env.MUSE_TOKEN) return json(500, { error: 'misconfigured: DAEMON_TOKEN and MUSE_TOKEN must differ' });
+  if (!(await authorized(req, route.role === 'daemon' ? env.DAEMON_TOKEN : env.MUSE_TOKEN))) return json(401, { error: 'unauthorized' });
+
+  let body: unknown = undefined;
+  if (req.method === 'POST') {
+    const text = await readLimited(req);
+    if (text === null) return json(413, { error: 'too_large' });
+    if (text.trim() === '') body = {};
+    else {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        return json(400, { error: 'invalid_json' });
+      }
+    }
+  }
+  try {
+    return json(200, await call(route.op, body, Number(url.searchParams.get('limit') ?? 20)));
+  } catch (err) {
+    if (err instanceof HubError) return json(err.status, { error: err.message });
+    const m = /^(\d{3})\|(.*)$/.exec(String((err as Error)?.message ?? ''));
+    const code = m ? Number(m[1]) : 0;
+    if (code >= 400 && code <= 599) return json(code, { error: m![2] });
+    return json(500, { error: 'internal' });
+  }
+}

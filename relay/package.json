@@ -1,0 +1,15 @@
+{
+  "name": "musecord-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker relay between MuseCord (desktop) and Muse (cloud agent)",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "secret:daemon": "wrangler secret put DAEMON_TOKEN",
+    "secret:muse": "wrangler secret put MUSE_TOKEN"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
