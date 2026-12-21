@@ -1,6 +1,8 @@
 # Dependencies
 node_modules/
 relay/node_modules/
+sidecar/daemon/node_modules/
+sidecar/music-engine/node_modules/
 src-tauri/resources/music-engine/node_modules/
 
 # Build outputs & caches
@@ -8,7 +10,18 @@ dist/
 build/
 .vite/
 src-tauri/target/
+sidecar/daemon/dist/
 sidecar/music-engine/dist/
+
+# Internal docs, task notes & local release scripts (kept locally only)
+docs/tasks/
+docs/review-*.md
+docs/CONTRACT.md
+docs/SPEC-v0.3.0.md
+docs/shell-ui.md
+scripts/release.ps1
+assets/brand/preview.html
+.agents/
 
 # Large prebuilt binaries (distributed via GitHub Releases, not Git)
 src-tauri/binaries/*.exe

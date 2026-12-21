@@ -42,8 +42,11 @@ flowchart LR
 | :--- | :--- |
 | `src/` | React + TypeScript 桌面控制台前端 |
 | `src-tauri/` | Tauri v2 (Rust) 原生外殼（憑證金庫、隱私、系統匣、更新器、側載管理） |
-| `relay/` | Cloudflare Worker 雙向中繼（含 Durable Object SQLite 與 [部署說明](relay/README.md)） |
+| `sidecar/daemon/` | 核心 Discord Daemon（Gateway、權限過濾、人設、冪等、隱私攔截、記憶管理、中繼用戶端） |
 | `sidecar/music-engine/` | 獨立 YouTube 音樂播放引擎（`@discordjs/voice` + DAVE） |
+| `relay/` | Cloudflare Worker 雙向中繼（含 Durable Object SQLite 與 [部署說明](relay/README.md)） |
+| `docs/muse-relay-setup.md` | Cloudflare Worker 中繼設定教學 |
+| `assets/brand/` | MuseCord Logo 與 Banner 品牌圖示 |
 | `tests/` | `daemon`、`music-engine` 與 `relay` 的單元與整合測試 |
 
 > **說明**：預先編譯的大型二進位檔（如 `musecord-daemon-*.exe`、`node.exe`）與編譯快取（`src-tauri/target/`）不包含於 Git 倉庫中。一般使用者請直接從 [GitHub Releases](https://github.com/Lin-Jyun/MuseCord/releases/latest) 下載安裝檔。
@@ -109,8 +112,11 @@ flowchart LR
 | :--- | :--- |
 | `src/` | React + TypeScript desktop UI |
 | `src-tauri/` | Tauri v2 (Rust) native shell (credential vault, privacy, tray, updater, sidecar manager) |
-| `relay/` | Cloudflare Worker relay with SQLite Durable Object (see [relay/README.md](relay/README.md)) |
+| `sidecar/daemon/` | Core Discord daemon (Gateway, access control, personas, idempotency, privacy guard, memory, relay client) |
 | `sidecar/music-engine/` | Standalone YouTube music playback engine (`@discordjs/voice` + DAVE) |
+| `relay/` | Cloudflare Worker relay with SQLite Durable Object (see [relay/README.md](relay/README.md)) |
+| `docs/muse-relay-setup.md` | Cloudflare Worker relay setup guide |
+| `assets/brand/` | MuseCord logo and banner brand assets |
 | `tests/` | Unit & integration tests for `daemon`, `music-engine`, and `relay` |
 
 > **Note**: Large prebuilt binaries (e.g., `musecord-daemon-*.exe`, `node.exe`) and build caches (`src-tauri/target/`) are excluded from Git. End users should download the installer from [GitHub Releases](https://github.com/Lin-Jyun/MuseCord/releases/latest).

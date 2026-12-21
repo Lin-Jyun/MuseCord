@@ -1,0 +1,28 @@
+{
+  "name": "musecord-music-engine",
+  "version": "0.3.2",
+  "private": true,
+  "description": "MuseCord v0.3.0 independent YouTube music playback engine (@discordjs/voice + DAVE, yt-dlp, ffmpeg)",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "main": "dist/music-engine.mjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-isolation=none --test-force-exit --test-timeout=20000 \"../../tests/music-engine/*.test.ts\"",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/music-engine.mjs --packages=external --legal-comments=none",
+    "start": "node src/main.ts",
+    "start:dist": "node dist/music-engine.mjs"
+  },
+  "dependencies": {
+    "@discordjs/opus": "^0.11.0",
+    "@discordjs/voice": "0.19.2",
+    "@snazzah/davey": "0.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

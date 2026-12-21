@@ -1,0 +1,23 @@
+{
+  "name": "musecord-daemon",
+  "version": "0.3.2",
+  "private": true,
+  "description": "MuseCord Phase 1 text bridge daemon (Discord Gateway + Muse HTTP adapter)",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 --test-force-exit --test-timeout=20000 \"../../tests/daemon/*.test.ts\" \"../../tests/relay/*.test.ts\"",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/daemon.cjs --legal-comments=none",
+    "build:exe": "npm run build && node scripts/build-sea.mjs",
+    "start": "node src/main.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "postject": "^1.0.0-alpha.6",
+    "typescript": "^5.8.0"
+  }
+}
