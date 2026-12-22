@@ -33,6 +33,7 @@ import {
   INVITE_PERMISSIONS_TEXT,
   INVITE_PERMISSIONS_TEXT_VOICE,
 } from "../invite";
+import { checkPublicChannelId } from "../publicChannels";
 import type {
   AccessConfig,
   AppPaths,
@@ -245,6 +246,9 @@ export function SettingsPage({
 
   const joinedGuilds = status?.joined_guilds ?? [];
   const joinedGuildIdSet = new Set(joinedGuilds.map((g) => g.id));
+  const publicChannelIssue = (id: string) =>
+    checkPublicChannelId(id, joinedGuilds, allowedGuildIds, status?.channel_categories ?? []);
+  const publicChannelIssues = publicChannelIds.flatMap((id) => publicChannelIssue(id) ?? []);
   const extraAllowedIds = allowedGuildIds.filter((id) => !joinedGuildIdSet.has(id));
   const orphanPrivateIds = privateGuildIds.filter((id) => !allowedGuildIds.includes(id));
   const botClientId = status?.bot_user?.id ?? "";
@@ -351,6 +355,11 @@ export function SettingsPage({
     const trimmed = newChannelId.trim();
     if (!SNOWFLAKE_RE.test(trimmed)) {
       onToast("warn", "無效的頻道 ID", "Discord Channel ID 必須為 17–20 位純數字。");
+      return;
+    }
+    const issue = publicChannelIssue(trimmed);
+    if (issue) {
+      onToast("warn", issue.kind === "guild" ? "這是伺服器 ID" : "這是類別 ID", issue.message);
       return;
     }
     if (publicChannelIds.includes(trimmed)) {
@@ -1295,12 +1304,16 @@ export function SettingsPage({
                 新增
               </button>
             </div>
+            <span className="field-hint">
+              請複製<strong>頻道本身</strong>的 ID。伺服器 ID 和「文字頻道」「語音頻道」這類<strong>類別標題</strong>的 ID
+              都不會生效，類別底下的頻道要逐一加入。
+            </span>
             <div className="chip-list" aria-label="公開頻道清單">
               {publicChannelIds.length === 0 ? (
                 <span className="field-hint">尚未加入任何公開頻道 ID。</span>
               ) : (
                 publicChannelIds.map((id) => (
-                  <span key={id} className="chip mono">
+                  <span key={id} className={`chip mono${publicChannelIssue(id) ? " chip-warn" : ""}`}>
                     {id}
                     <button
                       type="button"
@@ -1315,6 +1328,16 @@ export function SettingsPage({
                 ))
               )}
             </div>
+            {publicChannelIssues.length > 0 && (
+              <div className="callout callout-warn" role="status">
+                <div className="callout-body">
+                  <strong>有 {publicChannelIssues.length} 個 ID 不會生效，請移除後改填頻道 ID</strong>
+                  {publicChannelIssues.map((issue) => (
+                    <div key={issue.message}>{issue.message}</div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </fieldset>
 

@@ -79,6 +79,8 @@ export class Daemon {
   private latency: number | null = null;
   private botUser: { id: string; username: string } | null = null;
   private readonly guilds = new Map<string, { name: string; ready: boolean; member_count?: number }>();
+  /** Channel categories (type 4) by ID: lets the UI flag IDs that can never match a message. */
+  private readonly categories = new Map<string, { guild_id: string; name: string }>();
   private readonly warnedGuilds = new Set<string>();
   private museHealth: { ok: boolean | null; detail: string | null } = { ok: null, detail: null };
   private readonly counters = { accepted: 0, dropped: 0, rate_limited: 0, privacy_blocked: 0 };
@@ -376,6 +378,32 @@ export class Daemon {
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
 
+  private setCategories(guildId: string, channels: unknown[]) {
+    this.dropCategories(guildId);
+    for (const ch of channels) this.trackCategory(guildId, ch);
+  }
+
+  private trackCategory(guildId: string, ch: any) {
+    if (ch?.type !== 4 || typeof ch.id !== 'string') return;
+    this.categories.set(ch.id, { guild_id: guildId, name: typeof ch.name === 'string' ? ch.name : '' });
+  }
+
+  private dropCategories(guildId: string) {
+    for (const [id, c] of this.categories) if (c.guild_id === guildId) this.categories.delete(id);
+  }
+
+  /** RESUME brings no GUILD_CREATE. Only feeds UI hints, so failures are not fatal. */
+  private async loadCategories(guildId: string, stale: () => boolean) {
+    try {
+      const channels = await this.rest.get<unknown>(`/guilds/${guildId}/channels`, 0);
+      if (stale() || !this.guilds.has(guildId) || !Array.isArray(channels)) return;
+      this.setCategories(guildId, channels);
+      this.scheduleStatus();
+    } catch (err) {
+      if (!stale()) this.o.logger.debug('取得頻道類別失敗，略過誤填提示', err);
+    }
+  }
+
   health() {
     return {
       status: 'ok',
@@ -417,6 +445,7 @@ export class Daemon {
       persona: ((p) => (p ? { id: p.id, name: p.name, emoji: p.emoji } : null))(this.activePersona()),
       relay: this.relay.status(),
       joined_guilds: this.joinedGuildsStatus(),
+      channel_categories: [...this.categories].map(([id, c]) => ({ id, ...c })),
       active_tasks: this.progress.activeTasks(),
       memory: this.memory.status(),
       busy:
@@ -574,6 +603,8 @@ export class Daemon {
           for (const g of Array.isArray(guilds) ? guilds : []) {
             if (typeof g.id === 'string') this.guilds.set(g.id, { name: typeof g.name === 'string' ? g.name : '', ready: true });
           }
+          this.categories.clear();
+          for (const id of this.cfg.allowed_guild_ids) if (this.guilds.has(id)) void this.loadCategories(id, stale);
           resumable = true;
         } catch (err) {
           if (stale()) return;
@@ -630,6 +661,7 @@ export class Daemon {
     this.fatal = null;
     this.latency = null;
     this.guilds.clear();
+    this.categories.clear();
     this.botUser = null;
     this.voiceStates.clear();
     void this.music.action('stop').catch(() => undefined);
@@ -764,6 +796,7 @@ export class Daemon {
   private onReady(d: any) {
     this.botUser = d?.user ? { id: String(d.user.id), username: String(d.user.username ?? '') } : null;
     this.guilds.clear();
+    this.categories.clear();
     this.voiceStates.clear();
     for (const g of Array.isArray(d?.guilds) ? d.guilds : []) {
       this.guilds.set(String(g.id), {
@@ -787,6 +820,7 @@ export class Daemon {
           ready: true,
           ...(Number.isInteger(d?.member_count) ? { member_count: d.member_count as number } : {}),
         });
+        if (Array.isArray(d?.channels)) this.setCategories(id, d.channels);
         if (Array.isArray(d?.voice_states)) {
           const botByUser = new Map<string, boolean>();
           if (Array.isArray(d?.members)) {
@@ -841,11 +875,23 @@ export class Daemon {
           if (existing) this.guilds.set(id, { ...existing, ready: false });
         } else {
           this.guilds.delete(id);
+          this.dropCategories(id);
           if (this.cfg.allowed_guild_ids.includes(id)) {
             this.notify('warn', 'Bot 已離開目標伺服器', `Bot 已被移出伺服器 ${id}，請重新邀請。`);
           }
         }
         this.scheduleStatus();
+        break;
+      }
+      case 'CHANNEL_CREATE':
+      case 'CHANNEL_UPDATE': {
+        if (d?.type !== 4) break;
+        this.trackCategory(String(d.guild_id), d);
+        this.scheduleStatus();
+        break;
+      }
+      case 'CHANNEL_DELETE': {
+        if (this.categories.delete(String(d?.id))) this.scheduleStatus();
         break;
       }
       case 'VOICE_STATE_UPDATE': {

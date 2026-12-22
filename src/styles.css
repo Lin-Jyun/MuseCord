@@ -720,6 +720,12 @@ legend {
   font-size: 0.85rem;
 }
 
+.chip-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+}
+
 .chip button {
   border: 0;
   background: transparent;

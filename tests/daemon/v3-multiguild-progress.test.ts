@@ -469,6 +469,66 @@ test('v3 multi-guild daemon: preflight /users/@me/guilds populates joined_guilds
   }
 });
 
+test('channel categories: tracked from GUILD_CREATE and CHANNEL_* events, ignoring real channels', async () => {
+  const d = await createDaemon({ readyGuilds: [] });
+  const cats = () => d.daemon.status().channel_categories;
+  const CAT_A = '930000000000000001';
+  const CAT_B = '930000000000000002';
+  try {
+    assert.deepEqual(cats(), []);
+    d.pushEvent('GUILD_CREATE', {
+      id: GUILD_ID,
+      name: '甲',
+      channels: [
+        { id: CAT_A, type: 4, name: '文字頻道' },
+        { id: CHANNEL_ID, type: 0, name: '一般' },
+        { id: '930000000000000003', type: 2, name: '語音' },
+      ],
+    });
+    assert.deepEqual(cats(), [{ id: CAT_A, guild_id: GUILD_ID, name: '文字頻道' }]);
+    d.pushEvent('CHANNEL_CREATE', { id: CAT_B, guild_id: GUILD_ID, type: 4, name: '新類別' });
+    d.pushEvent('CHANNEL_CREATE', { id: '930000000000000004', guild_id: GUILD_ID, type: 0, name: '新頻道' });
+    d.pushEvent('CHANNEL_UPDATE', { id: CAT_A, guild_id: GUILD_ID, type: 4, name: '改名' });
+    assert.deepEqual(cats().map((c) => [c.id, c.name]), [[CAT_A, '改名'], [CAT_B, '新類別']]);
+    d.pushEvent('CHANNEL_DELETE', { id: CAT_B, guild_id: GUILD_ID, type: 4, name: '新類別' });
+    assert.deepEqual(cats().map((c) => c.id), [CAT_A]);
+    d.pushEvent('GUILD_DELETE', { id: GUILD_ID, unavailable: true });
+    assert.equal(cats().length, 1, 'an outage keeps the categories');
+    d.pushEvent('GUILD_DELETE', { id: GUILD_ID });
+    assert.deepEqual(cats(), [], 'leaving the server drops them');
+  } finally {
+    await d.close();
+  }
+});
+
+test('channel categories: learned over REST when resuming; a failed lookup never blocks the connection', async () => {
+  const CAT = '930000000000000001';
+  const d = await createDaemon({
+    configPatch: { allowed_guild_ids: [GUILD_ID, OTHER_GUILD_ID] },
+    seedGatewayState: { session_id: 'sess-old', resume_gateway_url: 'wss://resume.discord.gg', last_seq: 41 },
+    preflightGuilds: [
+      { id: GUILD_ID, name: '甲' },
+      { id: OTHER_GUILD_ID, name: '乙' },
+      { id: UNALLOWED_GUILD, name: '外部' },
+    ],
+    manualReady: true,
+    fetchExtra: (call) =>
+      call.url.endsWith(`/guilds/${GUILD_ID}/channels`)
+        ? json(200, [{ id: CAT, type: 4, name: '文字頻道' }, { id: CHANNEL_ID, type: 0, name: '一般' }])
+        : undefined, // the other server answers 404
+  });
+  try {
+    await waitFor(() => d.daemon.status().channel_categories.length === 1, 'categories from REST');
+    assert.deepEqual(d.daemon.status().channel_categories, [{ id: CAT, guild_id: GUILD_ID, name: '文字頻道' }]);
+    assert.ok(!d.calls.some((c) => c.url.includes(`/guilds/${UNALLOWED_GUILD}/`)), 'non-allowlisted servers are not queried');
+    d.ws()!.push(HELLO);
+    d.ws()!.push({ op: 0, t: 'RESUMED', s: 43, d: {} });
+    assert.equal(d.daemon.status().bot, 'ready');
+  } finally {
+    await d.close();
+  }
+});
+
 // ---------------------------------------------------------------- progress unit (deterministic clock)
 
 function makeProgressUnit(opts: { configPatch?: Record<string, unknown>; keywords?: string[] } = {}) {

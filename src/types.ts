@@ -145,6 +145,13 @@ export interface JoinedGuild {
   member_count?: number | null;
 }
 
+/** 伺服器頻道列表中的類別標題（不是可發言的頻道）。 */
+export interface ChannelCategory {
+  id: string;
+  guild_id: string;
+  name: string;
+}
+
 export type TrustScope = "owner" | "friend" | "public";
 
 export type ActiveTaskStage =
@@ -217,6 +224,8 @@ export interface StatusSnapshot {
   };
   /** v0.3.0：Bot 已加入的伺服器清單；舊後端可能尚未回傳。 */
   joined_guilds?: JoinedGuild[];
+  /** 已知的頻道類別，用來提示誤填的公開頻道 ID；舊後端可能尚未回傳。 */
+  channel_categories?: ChannelCategory[];
   /** v0.3.0：即時思考任務；舊後端可能尚未回傳。 */
   active_tasks?: ActiveTask[];
   /** v0.3.0：記憶庫摘要；舊後端可能尚未回傳。 */
