@@ -17,7 +17,7 @@
   - **Muse 中繼模式**：透過免費 Cloudflare Worker 雙向中繼（SQLite Durable Object），讓雲端 Muse 代理主動領取訊息與回覆（本機不開對外連接埠）。
   - **OpenAI 相容 API / 本機 Ollama**：支援任意 OpenAI Chat Completions 介面（如 `http://127.0.0.1:11434/v1/chat/completions` 或雲端 API）。
   - **Mock 測試模式**：不接 AI 先驗證 Discord Bot 連線與回覆流程。
-- **看圖**：@Bot 或私訊時附上圖片（PNG／JPG／WebP／GIF，最多 4 張、每張 10 MB），AI 就能查看並分析。圖片要和 @Bot 在同一則訊息；中繼模式需重新貼上[最新提示詞](docs/muse-relay-setup.md)，API 模式的模型要支援看圖並能讀取圖片網址。
+- **看圖**：@Bot 或私訊時附上圖片（PNG／JPG／WebP／GIF，最多 4 張、每張 10 MB），AI 就能查看並分析。圖片要和 @Bot 在同一則訊息；中繼模式需重新部署 Worker，並重新貼上[最新提示詞](docs/muse-relay-setup.md)，API 模式的模型要支援看圖並能讀取圖片網址。
 - **AI 娘人設切換**：內建 8 種同人人設（ChatGPT、Claude、Gemini、DeepSeek、Grok、通義千問、Kimi、豆包），支援編輯、自訂與 `!人設` 指令切換。
 - **安全預設與權限最小化（Default Deny）**
   - 預設鎖定多伺服器白名單（最多 20 個）＋僅 Owner 可用；不申請特權 Intent。
