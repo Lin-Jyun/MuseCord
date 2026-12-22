@@ -7,7 +7,7 @@ Discord 不允許 Bot 帳號開直播，也不允許一般 app 內嵌 YouTube �
 > **使用前請注意**
 > - 不經 YouTube 播放器轉送影片，可能違反 YouTube 服務條款。功能預設關閉，建議只和朋友自用。
 > - 影片由你的電腦上傳（480p，一般 MV 約 0.5–1 Mbps）。多人同時看會共用同一份。
-> - Activity 正式發布前，只有 app 擁有者與開發團隊成員能開啟。
+> - 未驗證的 app 只有擁有者、開發團隊與受邀的測試員能開啟（最多 50 位測試員，伺服器須少於 25 人）。
 
 ## 設定
 
@@ -23,6 +23,7 @@ Discord 不允許 Bot 帳號開直播，也不允許一般 app 內嵌 YouTube �
    - **OAuth2 → Redirects**：填 `https://127.0.0.1` 並儲存（Discord 要求的占位網址）。
    - **Activities → URL Mappings**：`/` 指向 `musecord-theater.<子網域>.workers.dev`（不含 `https://`）。
    - **Activities → Settings**：開啟 **Enable Activities**。
+   - **App Testers**：輸入朋友的 Discord 使用者名稱邀請，對方接受後才看得到畫面。
    - 在 **General Information** 複製 **Application ID**。不需要 Bot Token 或 Client Secret。
 3. **MuseCord「音樂」分頁 → 一起看畫面**：填入 Worker 網址與 Application ID，勾選後儲存。
 

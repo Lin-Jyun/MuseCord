@@ -19,7 +19,7 @@ let key = params.get('custom_id');
 let state: State | null = null;
 let receivedAt = 0;
 /** Discord's desktop app claims H.264 support but may fail to decode it, so VP9 goes first there. */
-const desktop = /discord\//i.test(navigator.userAgent);
+const desktop = /discord\//i.test(navigator.userAgent) && !/iPhone|iPad|Android|Mobile/i.test(navigator.userAgent);
 const preferred: Format[] = desktop ? ['webm', 'mp4'] : ['mp4', 'webm'];
 /** Playback of the current track. `shown` turns true once a frame is ready; the cover stays up until then. */
 let play = { track: '', shown: false, unsupported: new Set<Format>(), retries: 0, waiting: false };
@@ -51,7 +51,9 @@ function render(): void {
   const t = state?.track ?? null;
   document.body.classList.toggle('paused', !!state?.paused);
   if (t && play.track !== t.id) play = { track: t.id, shown: false, unsupported: new Set(), retries: 0, waiting: false };
-  const format = t && preferred.find((f) => t.formats.includes(f) && !play.unsupported.has(f));
+  const usable = t ? preferred.filter((f) => t.formats.includes(f) && !play.unsupported.has(f)) : [];
+  // Phones do not say why playback failed, so each retry also moves on to the other format.
+  const format = usable[play.retries % usable.length];
   if (!format) play.shown = false;
   // The retry number keeps a bad cached range from being used again.
   if (!play.waiting) setSrc(video, format ? `/video/${t!.id}.${format}${play.retries ? `?retry=${play.retries}` : ''}` : null);
