@@ -26,7 +26,7 @@ import {
 } from './privacy.ts';
 import { setPrivacyKeywords } from './logger.ts';
 
-export const DAEMON_VERSION = '0.3.3';
+export const DAEMON_VERSION = '0.3.4';
 
 export interface Secrets {
   discord_bot_token: string | null;

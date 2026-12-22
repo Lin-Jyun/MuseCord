@@ -1,6 +1,6 @@
 {
   "name": "musecord-music-engine",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "MuseCord v0.3.0 independent YouTube music playback engine (@discordjs/voice + DAVE, yt-dlp, ffmpeg)",
   "type": "module",

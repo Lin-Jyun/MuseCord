@@ -1,6 +1,6 @@
 {
   "name": "musecord-daemon",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "MuseCord Phase 1 text bridge daemon (Discord Gateway + Muse HTTP adapter)",
   "type": "module",
