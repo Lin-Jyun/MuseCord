@@ -1,5 +1,6 @@
 // HTTP layer (auth, routing, body limits, error mapping). Kept free of Workers-only imports so it can be tested in Node.
 import { HubError } from './hub.ts';
+import { proxyImage, type FetchLike } from './image.ts';
 
 export interface RouterEnv {
   DAEMON_TOKEN?: string;
@@ -21,6 +22,7 @@ const ROUTES: Record<string, { role: 'daemon' | 'muse'; op: string }> = {
   'POST /muse/progress': { role: 'muse', op: 'muse.progress' },
   'POST /muse/admin/claim': { role: 'muse', op: 'muse.adminClaim' },
   'POST /muse/admin/result': { role: 'muse', op: 'muse.adminResult' },
+  'GET /muse/image': { role: 'muse', op: 'muse.image' },
   'POST /muse/ack': { role: 'muse', op: 'muse.ack' },
   'GET /muse/health': { role: 'muse', op: 'health' },
 };
@@ -74,7 +76,7 @@ export async function readLimited(req: Request, max = MAX_BODY): Promise<string 
   return new TextDecoder().decode(all);
 }
 
-export async function handle(req: Request, env: RouterEnv, call: HubCall): Promise<Response> {
+export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchImpl: FetchLike = (u, i) => fetch(u, i)): Promise<Response> {
   const url = new URL(req.url);
   const route = ROUTES[`${req.method} ${url.pathname}`];
   if (!route) return json(404, { error: 'not_found' });
@@ -95,6 +97,12 @@ export async function handle(req: Request, env: RouterEnv, call: HubCall): Promi
     }
   }
   try {
+    if (route.op === 'muse.image') {
+      // The hub decides which stored link (if any) may be opened; callers can only name a message and an index.
+      const n = url.searchParams.get('n') ?? '';
+      const grant = (await call(route.op, { source_message_id: url.searchParams.get('id'), index: /^\d$/.test(n) ? Number(n) : null }, 0)) as { url: string };
+      return await proxyImage(grant.url, fetchImpl);
+    }
     return json(200, await call(route.op, body, Number(url.searchParams.get('limit') ?? 20)));
   } catch (err) {
     if (err instanceof HubError) return json(err.status, { error: err.message });

@@ -11,6 +11,8 @@
  * `outbox.content` column; reply tool_calls live in a nullable `outbox.tool_calls` column added by a
  * safe ALTER migration. Legacy readers ignore unknown types and extra fields.
  */
+import { isDiscordAttachmentUrl } from './image.ts';
+
 export interface SqlCursor { toArray(): Record<string, unknown>[] }
 export interface SqlLike { exec(query: string, ...bindings: unknown[]): SqlCursor }
 
@@ -30,11 +32,15 @@ export const LIMITS = {
   adminMaxAttempts: 3,
   memoryProposals: 3,
   memoryProposalChars: 500,
+  imagesPerMessage: 4,
+  imageFetchesPerImage: 5,
+  imageFetchesPerWindow: 60,
+  imageWindowMs: 600_000,
 };
 
 /** Relay protocol advertised by GET /daemon/health so a newer daemon can detect an old Worker. */
 export const PROTOCOL_VERSION = 3;
-export const FEATURES = ['progress', 'memory_admin', 'tool_calls', 'memory_proposals'] as const;
+export const FEATURES = ['progress', 'memory_admin', 'tool_calls', 'memory_proposals', 'image_proxy'] as const;
 
 /** Shape returned by GET /daemon/outbox (fields depend on `type`). */
 export interface RelayOutboxItem {
@@ -199,6 +205,17 @@ function parseStoredProposals(raw: unknown): MemoryProposal[] | undefined {
   }
 }
 
+/** Replace signed Discord links with relay paths, so Muse only ever talks to this Worker. */
+function withImagePaths(msg: Record<string, unknown>, id: string): Record<string, unknown> {
+  if (!Array.isArray(msg.attachments)) return msg;
+  const attachments = msg.attachments.slice(0, LIMITS.imagesPerMessage).flatMap((a: unknown, n) => {
+    if (!isPlainObject(a) || !isDiscordAttachmentUrl(a.url)) return [];
+    const { url: _hidden, ...rest } = a;
+    return [{ ...rest, imagePath: `/muse/image?id=${id}&n=${n}` }];
+  });
+  return { ...msg, attachments };
+}
+
 export class HubError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -252,6 +269,8 @@ export class Hub {
       created_at INTEGER NOT NULL
     )`);
     sql.exec(`CREATE TABLE IF NOT EXISTS replied (source_message_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)`);
+    // One row per image download (ids only, never links); backs the download limits.
+    sql.exec(`CREATE TABLE IF NOT EXISTS image_fetches (source_message_id TEXT NOT NULL, idx INTEGER NOT NULL, created_at INTEGER NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`);
   }
 
@@ -266,6 +285,7 @@ export class Hub {
     this.sql.exec(`DELETE FROM inbox WHERE created_at < ?`, t - 86_400_000);
     this.sql.exec(`DELETE FROM outbox WHERE created_at < ?`, t - 86_400_000);
     this.sql.exec(`DELETE FROM replied WHERE created_at < ?`, t - 7 * 86_400_000);
+    this.sql.exec(`DELETE FROM image_fetches WHERE created_at < ?`, t - 86_400_000);
     this.expireAdminTasks(t);
     this.sql.exec(`DELETE FROM admin_queue WHERE status IN ('done','expired') AND created_at < ?`, t - 3_600_000);
   }
@@ -462,7 +482,7 @@ export class Hub {
       );
     }
     return {
-      messages: rows.map((r) => ({ ...JSON.parse(String(r.payload)), claim: { attempt: Number(r.attempts) + 1, lease_until: new Date(t + lease * 1000).toISOString() } })),
+      messages: rows.map((r) => ({ ...withImagePaths(JSON.parse(String(r.payload)), String(r.source_message_id)), claim: { attempt: Number(r.attempts) + 1, lease_until: new Date(t + lease * 1000).toISOString() } })),
     };
   }
 
@@ -472,6 +492,31 @@ export class Hub {
     const row = this.rows(`SELECT status, payload FROM inbox WHERE source_message_id = ?`, id)[0];
     if (!row) throw new HubError(404, 'unknown source_message_id');
     return { id, status: String(row.status), payload: String(row.payload ?? '{}') };
+  }
+
+  /**
+   * Authorize one image download: only while Muse holds a live lease on the message, only links
+   * MuseCord attached to it, and within the download limits. Returns the link to the Worker, never to Muse.
+   */
+  museImage(body: unknown): { url: string } {
+    const b = (body ?? {}) as { source_message_id?: unknown; index?: unknown };
+    const { id, status, payload } = this.requireKnown(b.source_message_id);
+    const index = b.index;
+    if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= LIMITS.imagesPerMessage) throw new HubError(400, 'invalid image index');
+    if (status === 'done' || status === 'expired') throw new HubError(410, 'message already handled');
+    const t = this.now();
+    if (this.rows(`SELECT 1 FROM inbox WHERE source_message_id = ? AND status = 'claimed' AND claim_until >= ?`, id, t).length === 0) {
+      throw new HubError(409, 'message is not claimed');
+    }
+    const list = parseJsonObject(payload)?.attachments;
+    const url = Array.isArray(list) ? (list[index as number] as { url?: unknown } | undefined)?.url : undefined;
+    if (!isDiscordAttachmentUrl(url)) throw new HubError(404, 'no such image');
+    const count = (where: string, ...args: unknown[]) => Number(this.rows(`SELECT COUNT(*) AS n FROM image_fetches WHERE ${where}`, ...args)[0].n);
+    if (count('source_message_id = ? AND idx = ?', id, index) >= LIMITS.imageFetchesPerImage) throw new HubError(429, 'image downloaded too many times');
+    if (count('created_at > ?', t - LIMITS.imageWindowMs) >= LIMITS.imageFetchesPerWindow) throw new HubError(429, 'too many image downloads, try later');
+    this.sql.exec(`INSERT INTO image_fetches (source_message_id, idx, created_at) VALUES (?, ?, ?)`, id, index, t);
+    this.touchMuse();
+    return { url };
   }
 
   museReply(body: unknown): { ok: true } {

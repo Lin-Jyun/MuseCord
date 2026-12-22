@@ -1,6 +1,8 @@
 name = "musecord-relay"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false   # no extra public URLs for older versions
 
 [[durable_objects.bindings]]
 name = "HUB"

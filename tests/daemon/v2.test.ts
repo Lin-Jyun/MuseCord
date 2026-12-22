@@ -247,7 +247,7 @@ const image = (over: Record<string, unknown> = {}) => ({
   url: 'https://cdn.discordapp.com/attachments/1/2/chart.png?ex=aa&is=bb&hm=SIGNATURE', ...over,
 });
 
-test('daemon relay e2e: images reach Muse as links for owner, friend and public; link never logged', async () => {
+test('daemon relay e2e: images reach Muse through the relay for owner, friend and public; link never logged', async () => {
   const hub = new Hub(memSql());
   const s = await daemonWith(
     {
@@ -267,9 +267,12 @@ test('daemon relay e2e: images reach Muse as links for owner, friend and public;
   s.send(message({ id: '774000000000000003', content: `<@${BOT_ID}> 這張`, author: { id: STRANGER_ID, username: 'p' }, channel_id: PUBLIC_CH, attachments: Array.from({ length: 4 }, () => image()) }));
   s.send(message({ id: '774000000000000004', content: `<@${BOT_ID}> 純文字` }));
   await new Promise((r) => setTimeout(r, 80));
-  const byId = new Map((hub.museClaim({ max: 5 }).messages as any[]).map((m) => [m.messageId, m]));
+  const claimed = hub.museClaim({ max: 5 }).messages as any[];
+  assert.ok(!JSON.stringify(claimed).includes('SIGNATURE'), 'Muse never sees the signed link');
+  const byId = new Map(claimed.map((m) => [m.messageId, m]));
   const [own, friend, pub, text] = [1, 2, 3, 4].map((n) => byId.get(`77400000000000000${n}`));
-  assert.equal(own.attachments[0].url, image().url);
+  assert.equal(own.attachments[0].imagePath, '/muse/image?id=774000000000000001&n=0');
+  assert.equal(hub.museImage({ source_message_id: '774000000000000001', index: 0 }).url, image().url);
   assert.match(own.content, /只傳了圖片/);
   assert.equal(friend.attachments.length, 1);
   assert.match(friend.content, /^分析\n\n（MuseCord 註記：超過 10 MB/);

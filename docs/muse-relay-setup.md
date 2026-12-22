@@ -29,7 +29,7 @@ muse.ai → 設定 →「**安全儲存空間**」，新增一筆，名稱 `MUSE
 
 ## 步驟 4：把下面整段提示詞貼到 Muse 主聊天（記得把網址換成你的）
 
-> **從舊版升級，或要啟用看圖？** 一樣貼這整段即可（Worker 不用重新部署）；開頭那句會請 Muse 更新現有的 watcher，而不是再開第二個。
+> **從舊版升級，或要啟用看圖？** 先重新部署 Worker（步驟 2 的 `npx wrangler deploy`，金鑰不用重設），再貼這整段；開頭那句會請 Muse 更新現有的 watcher，而不是再開第二個。
 
 ```text
 （如果你已經有在跑的 MuseCord watcher，請直接把它更新成以下規格，不要再開第二個 watcher；更新完照最後的步驟重新驗證。）
@@ -48,6 +48,7 @@ API：
 - POST /muse/admin/claim {"max":5} → {"tasks":[{kind:"memory_admin", request_id, action, target?, policy}]}（雲端記憶治理任務的獨立佇列；/muse/claim 永遠不會出現這類任務）
 - POST /muse/admin/result {"request_id": request_id, "ok": true|false, "detail": "摘要 ≤ 4000 字", "data": {...}}（只回覆 /muse/admin/claim 領到的任務，結果只會回到 App，不會發到 Discord）
 - POST /muse/typing {"source_message_id": messageId}（回覆需要比較久時可以先送）
+- GET /muse/image?id=<messageId>&n=<第幾張，從 0 開始> → 圖片本體（看圖用，直接使用訊息裡的 `imagePath`）
 - POST /muse/ack {"source_message_id": messageId}（決定不回覆時）
 - GET /muse/health
 
@@ -55,12 +56,15 @@ API：
 - `visibility`：`dm` 或 `guild_channel`。
 - `privacyContext`：`{ redactPersonalInfo, reason }`。`reason` 為 `dm` / `private_guild` / `shared_guild` / `non_owner`。
 - `memoryPolicy`：`{ allowRead, allowWrite, writeMode, injectEntries }`；`injectEntries` 只含 MuseCord 已核准且適用此情境的記憶（`owner_private` / `guild_safe`）。
-- `attachments`（只有附圖時才有）：`[{ id, filename, contentType, size, width, height, url }]`，最多 4 張 PNG / JPG / WebP / GIF。`url` 是 Discord 的簽章連結，約一天後失效。
+- `attachments`（只有附圖時才有）：`[{ id, filename, contentType, size, width, height, imagePath }]`，最多 4 張 PNG / JPG / WebP / GIF。`imagePath` 是中繼上的路徑。
 
 看圖（訊息有 attachments 時）：
 - 先把每張圖下載到你的環境，再用你的看圖能力實際查看，然後依 content 的要求回覆。不可只憑檔名或文字猜測圖片內容。
-- 只能用 GET 下載 `attachments[].url`，主機必須是 `cdn.discordapp.com` 或 `media.discordapp.net`，不跟隨重新導向。**下載時絕不可帶 Authorization header 或 MUSECORD_MUSE_TOKEN**；這個 token 只能送到中繼網址。
-- 每張最多讀取 10 MB；看完就刪除暫存檔。不可把圖片連結寫進回覆、log 或記憶。
+- 用 GET 下載「中繼網址 + `imagePath`」，和其他 API 一樣帶 Authorization header，不跟隨重新導向。**圖片一律從中繼下載，不要直接連 cdn.discordapp.com 或其他網站**；如果你之前做過直接連 Discord 的下載工具，請改掉並移除。
+- `imagePath` 必須以 `/muse/image?` 開頭；不是的話就不要下載。MUSECORD_MUSE_TOKEN 只能送到中繼網址。
+- 只有在你領取這則訊息、租約還有效、而且還沒回覆時才能下載，所以要先看圖再呼叫 /muse/reply。下載回 409 代表租約過期，等重新領到再處理；410 代表已處理過，放棄這則；413、415、429、502 代表這張圖看不了，不要一直重試（同一張最多下載 5 次）。
+- 每張最多讀取 10 MB；看完就刪除暫存檔。不可把 `imagePath` 或圖片檔寫進回覆、log 或記憶。
+- 如果 attachments 有圖但沒有 `imagePath`，代表 Worker 版本太舊，請告訴我要重新部署 Worker。
 - 下載失敗或無法查看時，直接在回覆中說明看不到圖片，不要假裝看過。
 
 雲端記憶治理（由我在 MuseCord App 發起）：

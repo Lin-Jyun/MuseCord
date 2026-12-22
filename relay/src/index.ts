@@ -27,6 +27,7 @@ export class RelayHub extends DurableObject<Env> {
         case 'muse.progress': return this.hub.museProgress(body);
         case 'muse.adminClaim': return this.hub.museAdminClaim(body);
         case 'muse.adminResult': return this.hub.museAdminResult(body);
+        case 'muse.image': return this.hub.museImage(body);
         case 'muse.ack': return this.hub.museAck(body);
         default: throw new HubError(404, 'not found');
       }

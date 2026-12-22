@@ -20,10 +20,22 @@ MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都�
 | `POST /muse/progress` | Muse | `{ source_message_id, stage: "thinking"\|"searching"\|"drafting", label?: string }` | `{ ok }`；同來源只保留最新一筆未拉取 `progress`；已 `done`／`expired` 靜默回 `{ ok }` |
 | `POST /muse/admin/claim` | Muse | `{ max?: 1–10 (5) }` | `{ tasks: [{ kind: "memory_admin", request_id, action, target?, policy, claim }] }`；租約 120 秒、最多 3 次，10 分鐘未領取自動回報 `not_supported` |
 | `POST /muse/admin/result` | Muse | `{ request_id, ok: boolean, detail?: string (≤4000), data?: unknown }` | `{ ok }`；只接受 `admin_queue` 中的任務，完成後標記 `done` 且永不送往 Discord |
+| `GET /muse/image?id=<messageId>&n=<0–3>` | Muse | — | 圖片本體；規則見下方「看圖」 |
 | `POST /muse/ack` | Muse | `{ source_message_id }`（決定不回覆） | `{ ok }`；寫入一筆 `ack` outbox；若該訊息已有回覆紀錄則不再寫 `ack` |
 | `GET /muse/health` | Muse | — | 同 daemon health |
 
-`MuseInboundMessage` 欄位：`messageId, channelId, guildId, authorId, authorDisplayName, isDM, trustScope ("owner"|"friend"|"public"), conversationKey, content, timestamp, persona ({ id, name, emoji, prompt } | null)`；v0.3.0 另可帶 `visibility`、`privacyContext`、`memoryPolicy`；附圖時另帶 `attachments`（`[{ id, filename, contentType, size, width, height, url }]`，最多 4 張，只有 Discord CDN 連結、不含圖片本體，Worker 原樣轉送）。`/daemon/inbox` 會以 400 拒絕 `kind: "memory_admin"`（管理任務只走 `/daemon/admin`，舊 watcher 的 `/muse/claim` 永遠看不到）。
+`MuseInboundMessage` 欄位：`messageId, channelId, guildId, authorId, authorDisplayName, isDM, trustScope ("owner"|"friend"|"public"), conversationKey, content, timestamp, persona ({ id, name, emoji, prompt } | null)`；v0.3.0 另可帶 `visibility`、`privacyContext`、`memoryPolicy`；附圖時另帶 `attachments`（`[{ id, filename, contentType, size, width, height, url }]`，最多 4 張，只有 Discord CDN 連結、不含圖片本體）；`/muse/claim` 會拿掉 `url`，改給 `imagePath`。`/daemon/inbox` 會以 400 拒絕 `kind: "memory_admin"`（管理任務只走 `/daemon/admin`，舊 watcher 的 `/muse/claim` 永遠看不到）。
+
+### 看圖（`GET /muse/image`）
+
+Muse 只需要連到這個 Worker，圖片由 Worker 當場向 Discord 抓取並轉交，不儲存。
+
+- **看不到原始連結**：Discord 簽章連結只留在 Worker，不會出現在 `claim` 回應或錯誤訊息裡。
+- **不能指定網址**：呼叫者只能給訊息編號和第幾張；Worker 只抓 MuseCord 附在該訊息上的 Discord 附件（https、固定主機、`/attachments/` 路徑），不跟隨重新導向，也不轉送任何 header。
+- **有時效**：只有該訊息已領取、租約有效時可用（否則 `409`）；回覆或 ack 後立即失效（`410`）。
+- **檢查內容**：以檔案開頭的位元組判斷是否為 PNG／JPG／GIF／WebP（否則 `415`），上限 10 MB（`413`）。
+- **限量**：同一張最多 5 次，全部合計每 10 分鐘 60 次（`429`）。
+- 抓不到圖一律回 `502`，不附原因細節。
 
 ### 回覆 `tool_calls`（v0.3.0，選填）
 
