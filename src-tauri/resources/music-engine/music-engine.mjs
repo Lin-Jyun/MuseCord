@@ -381,12 +381,39 @@ var ProcessRunner = class {
   }
 };
 
+// src/engine.ts
+import { randomBytes } from "node:crypto";
+
 // src/resolver.ts
 var DEFAULT_RESOLVE_TIMEOUT_MS = 25e3;
 var MAX_STDOUT_CHARS = 16 * 1024 * 1024;
 var MAX_STDERR_CHARS = 8192;
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+var MAX_VIDEO_EDGE = 480;
+function pickVideoSource(formats) {
+  if (!Array.isArray(formats)) return null;
+  let best = null;
+  for (const f of formats) {
+    if (!isObject(f) || f.ext !== "mp4" || f.protocol !== "https") continue;
+    if (typeof f.vcodec !== "string" || !f.vcodec.startsWith("avc1")) continue;
+    if (typeof f.width !== "number" || typeof f.height !== "number" || typeof f.url !== "string" || f.url.length > 8192) continue;
+    const edge = Math.min(f.width, f.height);
+    if (!(edge > 0 && edge <= MAX_VIDEO_EDGE)) continue;
+    let url;
+    try {
+      url = new URL(f.url);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== "https:" || !url.hostname.endsWith(".googlevideo.com") || url.port || url.username || url.password) continue;
+    const silent = f.acodec === "none";
+    if (best && (edge < best.edge || edge === best.edge && (best.silent || !silent))) continue;
+    const ua = isObject(f.http_headers) ? f.http_headers["User-Agent"] : null;
+    best = { source: { url: f.url, user_agent: typeof ua === "string" && /^[\x20-\x7e]{1,500}$/.test(ua) ? ua : null }, edge, silent };
+  }
+  return best?.source ?? null;
 }
 function parseYtDlpOutput(stdout, options = {}) {
   const trimmed = typeof stdout === "string" ? stdout.trim() : "";
@@ -474,7 +501,7 @@ function extractTrackFromInfo(root, options = {}) {
       }
     }
   }
-  return { title, duration_seconds: duration, thumbnail_url: thumbnail, audio_url: audioUrl };
+  return { title, duration_seconds: duration, thumbnail_url: thumbnail, audio_url: audioUrl, video: pickVideoSource(record.formats) };
 }
 function resolvedErrorFromStderr(stderr) {
   const detail = sanitizeToolError(stderr.replace(/\r?\n/g, "\n"));
@@ -767,6 +794,25 @@ var MusicEngine = class {
       requester_name: item.requester_name
     }));
   }
+  /* --------------------------- theater ----------------------------- */
+  /** Precise playback position for the optional video view (MusicState only has whole seconds). */
+  theaterNow() {
+    const t = this.current;
+    if (!t) return { track: null };
+    return {
+      track: { id: t.id, title: t.title, duration_seconds: t.duration_seconds, thumbnail_url: t.thumbnail_url, has_video: t.video !== null },
+      position_ms: Math.round(t.handle?.positionMs?.() ?? this.positionSeconds(t) * 1e3),
+      // Before the first audio packet the picture has to wait as well.
+      paused: this.status !== "playing"
+    };
+  }
+  /** Signed video URL of the current track, for the daemon only (never part of MusicState or logs). */
+  theaterSource(raw) {
+    const id = asRecord(raw)?.track_id;
+    const t = this.current;
+    if (!t || t.id !== id || !t.video) throw new EngineError("NO_ACTIVE_TRACK", "\u76EE\u524D\u6C92\u6709\u53EF\u986F\u793A\u7684\u5F71\u7247\u3002");
+    return { ...t.video };
+  }
   /* ---------------------------- state ------------------------------ */
   getState() {
     if (this.current === null && !this.connected && this.voiceTarget === null && this.status !== "resolving" && this.status !== "connecting_voice" && this.status !== "error") {
@@ -1048,7 +1094,8 @@ var MusicEngine = class {
       duration_seconds: resolved.duration_seconds,
       requested_by: requestedBy,
       requester_name: requesterName,
-      audio_url: resolved.audio_url
+      audio_url: resolved.audio_url,
+      video: resolved.video
     };
     const sameChannel = this.connected && this.voiceTarget !== null && this.voiceTarget.guildId === guildId && this.voiceTarget.channelId === channelId;
     if (sameChannel) {
@@ -1170,6 +1217,7 @@ var MusicEngine = class {
     if (options.resetIdle) this.cancelIdle();
     const active = {
       ...item,
+      id: randomBytes(16).toString("hex"),
       startedAt: null,
       pausedAt: null,
       pausedTotal: 0,
@@ -2254,6 +2302,7 @@ var DiscordVoiceBackend = class {
     this.player = player;
     this.subscription = subscription;
     const handle = {
+      positionMs: () => resource.playbackDuration,
       pause: () => {
         if (finished) return;
         try {
@@ -2408,6 +2457,8 @@ async function main() {
     "music.volume": (params) => engine.setVolume(params),
     "music.remove": (params) => engine.remove(params),
     "music.clear": () => engine.clear(),
+    "theater.now": () => engine.theaterNow(),
+    "theater.source": (params) => engine.theaterSource(params),
     shutdown: () => {
       shutdown(0, "rpc_shutdown");
       return { ok: true };

@@ -123,6 +123,8 @@ async function main(): Promise<void> {
     'music.volume': (params) => engine.setVolume(params),
     'music.remove': (params) => engine.remove(params),
     'music.clear': () => engine.clear(),
+    'theater.now': () => engine.theaterNow(),
+    'theater.source': (params) => engine.theaterSource(params),
     shutdown: () => {
       shutdown(0, 'rpc_shutdown');
       return { ok: true };

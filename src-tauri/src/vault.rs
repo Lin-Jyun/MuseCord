@@ -8,6 +8,7 @@ pub const KEY_LOCAL_API_TOKEN: &str = "local_api_token";
 pub const KEY_MUSE_API_KEY: &str = "muse_api_key";
 pub const KEY_RELAY_DAEMON_TOKEN: &str = "relay_daemon_token";
 pub const KEY_RELAY_MUSE_TOKEN: &str = "relay_muse_token";
+pub const KEY_THEATER_TOKEN: &str = "theater_token";
 
 /// Secrets passed to daemon on `bootstrap`.
 /// Note: `relay_muse_token` is intentionally excluded and never sent to the daemon.
@@ -17,6 +18,7 @@ pub struct Secrets {
     pub local_api_token: String,
     pub muse_api_key: Option<String>,
     pub relay_daemon_token: Option<String>,
+    pub theater_token: Option<String>,
     pub privacy_keywords: Vec<String>,
 }
 
@@ -35,6 +37,10 @@ impl fmt::Debug for Secrets {
             .field(
                 "relay_daemon_token",
                 &self.relay_daemon_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "theater_token",
+                &self.theater_token.as_ref().map(|_| "[REDACTED]"),
             )
             .field("privacy_keywords", &"[REDACTED]")
             .finish()
@@ -101,12 +107,24 @@ pub fn ensure_local_api_token() -> Result<String, String> {
     Ok(token)
 }
 
+/// Ensures `theater_token` (shared with the optional theater Worker) exists; generated on first run.
+pub fn ensure_theater_token() -> Result<String, String> {
+    if let Some(existing) = get_optional(KEY_THEATER_TOKEN)? {
+        return Ok(existing);
+    }
+    let token = generate_hex_token_32bytes()?;
+    set_value(KEY_THEATER_TOKEN, &token)?;
+    Ok(token)
+}
+
 /// Loads all secrets required for daemon `bootstrap` (`relay_muse_token` is never included).
 pub fn load_secrets() -> Result<Secrets, String> {
     let local_api_token = ensure_local_api_token()?;
     let discord_bot_token = get_optional(KEY_DISCORD_BOT_TOKEN)?;
     let muse_api_key = get_optional(KEY_MUSE_API_KEY)?;
     let relay_daemon_token = get_optional(KEY_RELAY_DAEMON_TOKEN)?;
+    // Optional feature: a failure here must never block bootstrap.
+    let theater_token = ensure_theater_token().ok();
     // A corrupt or unreadable vault must never block bootstrap; fall back to an empty list.
     let privacy_keywords = crate::privacy::load_keywords().unwrap_or_default();
     Ok(Secrets {
@@ -114,6 +132,7 @@ pub fn load_secrets() -> Result<Secrets, String> {
         local_api_token,
         muse_api_key,
         relay_daemon_token,
+        theater_token,
         privacy_keywords,
     })
 }
@@ -193,6 +212,7 @@ mod tests {
             local_api_token: "local-token".to_string(),
             muse_api_key: Some("muse-key".to_string()),
             relay_daemon_token: Some("relay-token".to_string()),
+            theater_token: Some("theater-secret".to_string()),
             privacy_keywords: vec!["私密關鍵字".to_string()],
         };
         let debug = format!("{secrets:?}");
@@ -203,6 +223,7 @@ mod tests {
             "local-token",
             "muse-key",
             "relay-token",
+            "theater-secret",
         ] {
             assert!(!debug.contains(secret), "Debug leaked a secret");
         }

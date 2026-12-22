@@ -102,6 +102,14 @@ export interface Config {
   memory?: MemoryConfig;
   progress?: ProgressConfig;
   music?: MusicConfig;
+  theater?: TheaterConfig;
+}
+
+/** 影片畫面（Discord Activity）；舊後端可能尚未回傳。 */
+export interface TheaterConfig {
+  enabled: boolean;
+  url: string | null;
+  app_id: string | null;
 }
 
 export type PartialConfig = Partial<
@@ -115,6 +123,7 @@ export type PartialConfig = Partial<
     | "memory"
     | "progress"
     | "music"
+    | "theater"
   >
 > & {
   api?: Partial<Config["api"]>;
@@ -128,6 +137,7 @@ export type PartialConfig = Partial<
   memory?: Partial<MemoryConfig>;
   progress?: Partial<ProgressConfig>;
   music?: Partial<MusicConfig>;
+  theater?: Partial<TheaterConfig>;
 };
 
 export type BotState = "stopped" | "connecting" | "ready" | "reconnecting" | "fatal";
@@ -213,6 +223,7 @@ export interface StatusSnapshot {
     privacy_blocked?: number;
   };
   music_status: MusicStatus | string;
+  theater?: { enabled: boolean; connected: boolean; viewers: number; error: string | null };
   busy: boolean;
   persona: { id: string; name: string; emoji: string } | null;
   relay: {

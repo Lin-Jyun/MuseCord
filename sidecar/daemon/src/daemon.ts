@@ -18,6 +18,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { MemoryManager, parseMemoryCommand, type MemoryCommand, type MemoryCommandContext } from './memory.ts';
 import { ProgressManager } from './progress.ts';
 import { MusicManager, type MusicActionResult, type MusicManagerDeps, type MusicState } from './music.ts';
+import { TheaterClient } from './theater.ts';
 import { formatMusicQueue, musicInviteUrl, parseMusicCommand, type MusicCommand } from './music-commands.ts';
 import {
   drawPrivacyContext,
@@ -34,6 +35,7 @@ export interface Secrets {
   local_api_token: string;
   muse_api_key: string | null;
   relay_daemon_token: string | null;
+  theater_token: string | null;
   privacy_keywords: string[];
 }
 
@@ -55,6 +57,7 @@ export interface DaemonOptions {
   musicEngineCommand?: string[];
   musicEngineSpawn?: MusicManagerDeps['spawnImpl'];
   musicBinDir?: string;
+  theaterSocket?: (url: string, token: string) => SocketLike;
 }
 
 const REPLY_STATUSES: ReplyStatus[] = ['queued', 'sending', 'sent', 'failed', 'unknown', 'blocked_privacy'];
@@ -89,6 +92,7 @@ export class Daemon {
   private readonly limiter = new RateLimiter();
   private readonly relay: RelayClient;
   private readonly music: MusicManager;
+  private readonly theater: TheaterClient;
   private readonly pendingMemoryAdmin = new Map<string, { action: 'list' | 'forget' | 'sync_policy' }>();
   /** Latest Discord voice states per guild/user, bridged to the music subprocess. */
   private readonly voiceStates = new Map<string, {
@@ -151,11 +155,24 @@ export class Daemon {
       getGuildName: (guildId) => (guildId ? (this.guilds.get(guildId)?.name || null) : null),
       getVoiceStates: () => [...this.voiceStates.values()].map((v) => ({ ...v })),
       sendVoiceState: (payload) => this.gateway?.sendVoiceState(payload) ?? false,
-      onState: (state) => this.o.emit('music_state', state),
+      onState: (state) => {
+        this.o.emit('music_state', state);
+        this.theater.onMusicState(state);
+      },
       scheduleStatus: () => this.scheduleStatus(),
       command: o.musicEngineCommand,
       spawnImpl: o.musicEngineSpawn,
       binDir: o.musicBinDir,
+    });
+    this.theater = new TheaterClient({
+      logger: o.logger,
+      getConfig: () => this.cfg.theater,
+      getToken: () => this.secrets?.theater_token ?? null,
+      now: () => this.music.theaterNow(),
+      source: (id) => this.music.theaterSource(id),
+      onChange: () => this.scheduleStatus(),
+      fetchImpl: o.fetchImpl,
+      createSocket: o.theaterSocket,
     });
     this.replies = new ReplyService(o.store, this.rest, o.logger, {
       onChange: () => this.scheduleStatus(),
@@ -270,6 +287,7 @@ export class Daemon {
     registerSecret(s.local_api_token);
     registerSecret(s.muse_api_key);
     registerSecret(s.relay_daemon_token);
+    registerSecret(s.theater_token);
     setPrivacyKeywords(s.privacy_keywords);
   }
 
@@ -300,7 +318,9 @@ export class Daemon {
     content: string,
   ) {
     const { options } = this.privacyScanOptions(inbound.is_dm ? 'dm' : 'guild_channel', inbound.guild_id, inbound.trust_scope);
-    const search = scanPrivacy(content, options);
+    // Our own link is digits + hex by design and can look like a card number to the scanner.
+    const link = this.theater.link();
+    const search = scanPrivacy(link ? content.replaceAll(link, '') : content, options);
     return search.blocked ? { block: true as const, category: search.category } : { block: false as const };
   }
 
@@ -455,6 +475,7 @@ export class Daemon {
         counts.queued + counts.sending > 0 ||
         (c.muse.kind === 'relay' && this.o.store.relayPendingCount() > 0),
       music_status: this.musicStatus(),
+      theater: this.theater.status(),
     };
   }
 
@@ -470,6 +491,7 @@ export class Daemon {
       discord_bot_token: typeof s.discord_bot_token === 'string' && s.discord_bot_token ? s.discord_bot_token : null,
       muse_api_key: typeof s.muse_api_key === 'string' && s.muse_api_key ? s.muse_api_key : null,
       relay_daemon_token: typeof s.relay_daemon_token === 'string' && s.relay_daemon_token ? s.relay_daemon_token : null,
+      theater_token: typeof s.theater_token === 'string' && s.theater_token ? s.theater_token : null,
       privacy_keywords: this.cleanPrivacyKeywords(s.privacy_keywords),
     };
     this.registerSecrets();
@@ -499,6 +521,7 @@ export class Daemon {
       cur.relay_daemon_token = typeof s.relay_daemon_token === 'string' && s.relay_daemon_token ? s.relay_daemon_token : null;
       this.relay.kick();
     }
+    if ('theater_token' in s) cur.theater_token = typeof s.theater_token === 'string' && s.theater_token ? s.theater_token : null;
     if ('local_api_token' in s) {
       if (typeof s.local_api_token !== 'string' || s.local_api_token.length < 32) throw new IpcError('invalid_params', 'local_api_token 至少 32 字元');
       cur.local_api_token = s.local_api_token;
@@ -516,6 +539,7 @@ export class Daemon {
       }
     }
     if (this.secrets) this.music.sync();
+    this.theater.reconfigure();
     void this.museHealthCheck();
     this.scheduleStatus();
     return { ok: true };
@@ -541,6 +565,7 @@ export class Daemon {
     }
     if (JSON.stringify(before.relay) !== JSON.stringify(next.relay) || before.muse.kind !== next.muse.kind) this.relay.kick();
     if (this.secrets) this.music.sync();
+    if (JSON.stringify(before.theater) !== JSON.stringify(next.theater)) this.theater.reconfigure();
     if (this.secrets && before.api.port !== next.api.port) {
       await this.api.close();
       await this.startApi(next.api.port);
@@ -744,6 +769,7 @@ export class Daemon {
     if (this.pruneTimer) clearInterval(this.pruneTimer);
     if (this.statusTimer) clearTimeout(this.statusTimer);
     this.progress.dispose();
+    this.theater.stop();
     await this.music.shutdown();
     for (const ac of this.inflight) ac.abort();
     this.relay.stop();
@@ -1059,7 +1085,7 @@ export class Daemon {
       await this.replies.reply(sourceId, content); // ReplyService performs the hard block + safe text
       return;
     }
-    let toolRes: { details: string[]; notices: string[] } = { details: [], notices: [] };
+    let toolRes: { details: string[]; notices: string[]; played?: boolean } = { details: [], notices: [] };
     if (toolCalls?.length && inbound) {
       toolRes = await this.executeMusicTools(sourceId, toolCalls, inbound.trust_scope);
     }
@@ -1070,11 +1096,17 @@ export class Daemon {
     } else {
       text = toolRes.details.join('\n');
     }
+    if (toolRes.played) text = this.withTheaterLink(text);
     if (text.trim()) await this.replies.reply(sourceId, text);
     else {
       this.o.logger.info('Muse 回傳空白內容，未回覆', { id: sourceId });
       await this.progress.ack(sourceId).catch(() => undefined);
     }
+  }
+
+  private withTheaterLink(text: string): string {
+    const link = this.theater.link();
+    return link ? `${text}\n🎬 一起看畫面：${link}` : text;
   }
 
   private async handleMemoryCommand(sourceId: string, cmd: MemoryCommand, ctx: MemoryCommandContext) {
@@ -1116,7 +1148,7 @@ export class Daemon {
           },
         );
         if (res.ok) {
-          text = res.detail || '🎵 已交給音樂引擎處理。';
+          text = this.withTheaterLink(res.detail || '🎵 已交給音樂引擎處理。');
         } else {
           const detail = res.detail || '無法播放這首歌';
           const needsVoiceInvite = /語音|權限|連線|說話|voice|connect|speak/i.test(detail) && !/其他伺服器播放中/.test(detail);
@@ -1388,7 +1420,7 @@ export class Daemon {
     sourceId: string,
     calls: Array<{ name: string; args: Record<string, unknown> }>,
     scope: 'owner' | 'friend' | 'public',
-  ): Promise<{ details: string[]; notices: string[]; executed: number; skipped: number }> {
+  ): Promise<{ details: string[]; notices: string[]; executed: number; skipped: number; played?: boolean }> {
     const inbound = this.o.store.getInbound(sourceId);
     if (!inbound) return { details: [], notices: [], executed: 0, skipped: 0 };
     return this.music.executeToolCalls(

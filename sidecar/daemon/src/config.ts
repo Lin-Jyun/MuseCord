@@ -54,6 +54,13 @@ export interface MusicConfig {
   allow_public: boolean;
 }
 
+/** Optional video view: a Discord Activity fed through the user's own theater Worker. */
+export interface TheaterConfig {
+  enabled: boolean;
+  url: string | null;
+  app_id: string | null;
+}
+
 export interface MuseConfig {
   kind: MuseKind;
   endpoint: string | null;
@@ -82,6 +89,7 @@ export interface Config {
   memory: MemoryConfig;
   progress: ProgressConfig;
   music: MusicConfig;
+  theater: TheaterConfig;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -141,6 +149,7 @@ export const DEFAULT_CONFIG: Config = {
     allow_friends: true,
     allow_public: false,
   },
+  theater: { enabled: false, url: null, app_id: null },
 };
 
 export class ConfigError extends Error {}
@@ -188,6 +197,7 @@ export function mergeConfig(base: Config, patch: unknown): Config {
   const memory = sub(p.memory, 'memory');
   const progress = sub(p.progress, 'progress');
   const music = sub(p.music, 'music');
+  const theater = sub(p.theater, 'theater');
   // Explicit whitelist: unknown keys (including anything secret-looking) are never persisted.
   const pick = <T extends object>(baseObj: T, src: Record<string, unknown>): T => {
     const out = { ...baseObj } as Record<string, unknown>;
@@ -230,6 +240,7 @@ export function mergeConfig(base: Config, patch: unknown): Config {
     memory: pick(base.memory, memory),
     progress: pick(base.progress, progress),
     music: pick(base.music, music),
+    theater: pick(base.theater, theater),
   };
   try {
     next.personas = 'personas' in p ? normalizePersonas(p.personas) : withBuiltins(base.personas);
@@ -347,6 +358,20 @@ export function validateConfig(c: Config): void {
   if (!isInt(mu.max_per_user, 1, 50)) throw new ConfigError('music.max_per_user 必須介於 1–50');
   if (!isInt(mu.max_duration_minutes, 1, 360)) throw new ConfigError('music.max_duration_minutes 必須介於 1–360');
   if (!isInt(mu.idle_disconnect_seconds, 30, 1800)) throw new ConfigError('music.idle_disconnect_seconds 必須介於 30–1800');
+
+  const th = c.theater;
+  if (typeof th.enabled !== 'boolean') throw new ConfigError('theater.enabled 必須是布林值');
+  if (th.url !== null) {
+    let u: URL | null = null;
+    try {
+      u = typeof th.url === 'string' ? new URL(th.url) : null;
+    } catch { /* handled below */ }
+    if (!u || u.protocol !== 'https:' || u.username || u.password) throw new ConfigError('影片 Worker 網址必須是 https://（不可夾帶帳密）');
+  }
+  if (th.app_id !== null && (typeof th.app_id !== 'string' || !SNOWFLAKE.test(th.app_id))) {
+    throw new ConfigError('影片 app 的 Application ID 必須是 17–20 位數字');
+  }
+  if (th.enabled && (!th.url || !th.app_id)) throw new ConfigError('開啟影片畫面前，請先填寫 Worker 網址與 Application ID');
 }
 
 export class ConfigStore {

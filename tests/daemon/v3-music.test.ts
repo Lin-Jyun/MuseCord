@@ -9,6 +9,7 @@ import { ConfigStore } from '../../sidecar/daemon/src/config.ts';
 import { Daemon } from '../../sidecar/daemon/src/daemon.ts';
 import { Store } from '../../sidecar/daemon/src/db.ts';
 import { FileLogger } from '../../sidecar/daemon/src/logger.ts';
+import { scanPrivacy } from '../../sidecar/daemon/src/privacy.ts';
 import {
   BOT_ID, CHANNEL_ID, FAKE_API_TOKEN, FAKE_BOT_TOKEN, GUILD_ID, OWNER_ID, STRANGER_ID,
   fakeFetch, json, message, scanDir, socketFactory, tmpDir,
@@ -416,6 +417,7 @@ async function createMusicDaemon(opts: MusicHarnessOptions = {}) {
     typingIntervalMs: 60_000,
     musicEngineCommand: explicitEngine ? [process.execPath, fixturePath] : undefined,
     musicEngineSpawn: engine.spawn,
+    theaterSocket: () => ({ send() {}, close() {}, addEventListener() {} }),
     musicBinDir: opts.useDefaultBinDir ? undefined : binDir,
   });
   await daemon.bootstrap({
@@ -1402,3 +1404,34 @@ test('v3.2 music: default binDir points to %LOCALAPPDATA%\\com.musecord.app\\bin
 });
 
 void CHANNEL_ID;
+
+test('theater: play replies carry the Activity link even when the app id looks like a card number; other replies do not', async () => {
+  const APP = '1234567890123456785'; // 19 digits, Luhn-valid: the privacy scanner alone would block it
+  assert.equal(scanPrivacy(APP, { builtinPiiBlock: true, personalPiiBlock: true, customKeywords: false }).blocked, true);
+  const d = await createMusicDaemon({
+    configPatch: {
+      progress: { discord_placeholder: false },
+      theater: { enabled: true, url: 'https://theater.example', app_id: APP },
+    },
+    muse: () => ({ text: '幫你點歌囉', toolCalls: [{ function: { name: 'music.play', arguments: JSON.stringify({ query: '夜曲' }) } }] }),
+  });
+  try {
+    await d.daemon.updateSecrets({ secrets: { theater_token: 'e'.repeat(64) } });
+    await waitFor(() => d.engine.byMethod('configure').some((r) => r.params.bot_user_id === BOT_ID), 'configured');
+    d.voiceState(OWNER_ID, VOICE_CH);
+    const replyFor = async (id: string, content: string) => {
+      d.send(message({ id, content: `<@${BOT_ID}> ${content}` }));
+      const find = () => d.posted.find((p) => p.body?.message_reference?.message_id === id)?.body?.content as string | undefined;
+      await waitFor(() => find() !== undefined, content);
+      return find()!;
+    };
+    const LINK = new RegExp(`🎬 一起看畫面：https://discord\\.com/activities/${APP}\\?custom_id=[a-f0-9]{32}$`);
+    assert.match(await replyFor('942000000000000001', '!play 晴天'), LINK);
+    assert.match(await replyFor('942000000000000002', '放一首夜曲'), LINK);
+    assert.doesNotMatch(await replyFor('942000000000000003', '!pause'), /discord\.com\/activities/);
+    await d.daemon.setConfig({ config: { theater: { enabled: false } } });
+    assert.doesNotMatch(await replyFor('942000000000000004', '!play 稻香'), /discord\.com\/activities/);
+  } finally {
+    await d.close();
+  }
+});

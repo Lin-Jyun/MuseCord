@@ -1,0 +1,22 @@
+name = "musecord-theater"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[build]
+command = "npm run build"
+
+[assets]
+directory = "./dist"
+
+[[durable_objects.bindings]]
+name = "THEATER"
+class_name = "Theater"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Theater"]
+
+# Secret (set with `npx wrangler secret put THEATER_TOKEN`, never commit):
+#   THEATER_TOKEN — MuseCord ↔ this Worker

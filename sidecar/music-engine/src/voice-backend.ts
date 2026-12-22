@@ -19,6 +19,8 @@ export interface VoicePlaybackCallbacks {
 }
 
 export interface PlaybackHandle {
+  /** Milliseconds of audio actually sent to Discord so far. */
+  positionMs?(): number;
   pause(): void;
   resume(): void;
   /** 0-100 */

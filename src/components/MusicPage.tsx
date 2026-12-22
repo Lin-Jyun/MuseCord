@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { copyTextToClipboard } from "../clipboard";
+import { TheaterCard } from "./TheaterCard";
 import { errorText, resolveMusicConfig } from "../defaults";
 import { buildInviteUrl, INVITE_PERMISSIONS_TEXT_VOICE } from "../invite";
 import type {
@@ -1058,6 +1059,8 @@ export function MusicPage({
           </ol>
         )}
       </article>
+
+      <TheaterCard config={config} status={status} onRefresh={onRefresh} onToast={onToast} />
     </section>
   );
 }

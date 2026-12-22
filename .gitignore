@@ -9,6 +9,7 @@ src-tauri/resources/music-engine/node_modules/
 dist/
 build/
 .vite/
+.wrangler/
 src-tauri/target/
 sidecar/daemon/dist/
 sidecar/music-engine/dist/

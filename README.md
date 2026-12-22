@@ -26,6 +26,7 @@
   - 公開頻道提示詞收緊＋本機出站硬攔截（PII、自訂敏感詞、密鑰格式）。
   - 支援 `owner_dm_only`／`owner_only`／`readonly` 寫入策略、一鍵鎖定與 AI 記憶提議審核佇列。
 - **獨立 YouTube 音樂引擎**：`music-engine` 子行程（`@discordjs/voice` + DAVE E2EE + Opus + `yt-dlp` + `ffmpeg` + `deno`），引擎崩潰不影響文字 Bot。
+- **一起看畫面（實驗功能，預設關閉）**：點歌時附上連結，在語音通話裡看與歌聲同步的影片。需自行部署獨立的 Worker，見 [theater/README.md](theater/README.md)。
 - **系統匣常駐與簽章自動更新**：關閉主視窗自動縮小至系統匣，並定時檢查 GitHub Releases 簽章更新。
 
 ### 系統架構（Muse 中繼模式）
@@ -46,6 +47,7 @@ flowchart LR
 | `sidecar/daemon/` | 核心 Discord Daemon（Gateway、權限過濾、人設、冪等、隱私攔截、記憶管理、中繼用戶端） |
 | `sidecar/music-engine/` | 獨立 YouTube 音樂播放引擎（`@discordjs/voice` + DAVE） |
 | `relay/` | Cloudflare Worker 雙向中繼（含 Durable Object SQLite 與 [部署說明](relay/README.md)） |
+| `theater/` | 「一起看畫面」的 Discord Activity 與獨立 Cloudflare Worker（[設定說明](theater/README.md)） |
 | `docs/muse-relay-setup.md` | Cloudflare Worker 中繼設定教學 |
 | `assets/brand/` | MuseCord Logo 與 Banner 品牌圖示 |
 | `tests/` | `daemon`、`music-engine` 與 `relay` 的單元與整合測試 |
@@ -96,6 +98,7 @@ A desktop GUI to configure your Discord Bot, securely store credentials in Windo
   - Stricter public-channel prompts plus a local outbound hard blocker (PII, custom sensitive terms, API keys/tokens).
   - Memory write policies (`owner_dm_only` / `owner_only` / `readonly`), one-click lock, and an approval queue for AI-proposed memories.
 - **Standalone YouTube Music Engine**: Isolated `music-engine` sidecar (`@discordjs/voice` + DAVE E2EE + Opus + `yt-dlp` + `ffmpeg` + `deno`) so engine crashes never affect the text bot.
+- **Watch Along (experimental, off by default)**: Song requests come with a link that opens the video inside the voice call, in sync with the bot's audio. Needs your own separate Worker; see [theater/README.md](theater/README.md) (Chinese).
 - **System Tray & Signed Auto-Updates**: Minimizes to the system tray on close and checks GitHub Releases for signed updates.
 
 ### Architecture (Muse Relay Mode)
@@ -116,6 +119,7 @@ flowchart LR
 | `sidecar/daemon/` | Core Discord daemon (Gateway, access control, personas, idempotency, privacy guard, memory, relay client) |
 | `sidecar/music-engine/` | Standalone YouTube music playback engine (`@discordjs/voice` + DAVE) |
 | `relay/` | Cloudflare Worker relay with SQLite Durable Object (see [relay/README.md](relay/README.md)) |
+| `theater/` | Discord Activity and separate Cloudflare Worker for Watch Along ([setup](theater/README.md)) |
 | `docs/muse-relay-setup.md` | Cloudflare Worker relay setup guide |
 | `assets/brand/` | MuseCord logo and banner brand assets |
 | `tests/` | Unit & integration tests for `daemon`, `music-engine`, and `relay` |

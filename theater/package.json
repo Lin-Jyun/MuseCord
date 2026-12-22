@@ -1,0 +1,19 @@
+{
+  "name": "musecord-theater",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Discord Activity that shows the video of the song MuseCord is playing",
+  "scripts": {
+    "build": "node build.mjs",
+    "deploy": "wrangler deploy",
+    "secret": "wrangler secret put THEATER_TOKEN"
+  },
+  "dependencies": {
+    "@discord/embedded-app-sdk": "^2.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "wrangler": "^4.0.0"
+  }
+}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EngineError } from '../../sidecar/music-engine/src/errors.ts';
 import { buildYtDlpResolveArgs } from '../../sidecar/music-engine/src/commands.ts';
 import { ProcessRunner } from '../../sidecar/music-engine/src/process.ts';
-import { parseYtDlpOutput, TrackResolver } from '../../sidecar/music-engine/src/resolver.ts';
+import { parseYtDlpOutput, pickVideoSource, TrackResolver } from '../../sidecar/music-engine/src/resolver.ts';
 import { completeYtDlp, FakeProcesses, trackPayload, YTDLP } from './helpers.ts';
 
 function setup(): { processes: FakeProcesses; resolver: TrackResolver } {
@@ -28,7 +28,25 @@ test('parseYtDlpOutput extracts title, duration, thumbnail and audio URL', () =>
     duration_seconds: 200,
     thumbnail_url: 'https://i.ytimg.com/vi/abc/hqdefault.jpg',
     audio_url: AUDIO_URL,
+    video: null,
   });
+});
+
+test('pickVideoSource takes the best H.264 MP4 up to 480p and only from googlevideo', () => {
+  const f = (over: Record<string, unknown>) => ({
+    ext: 'mp4', protocol: 'https', vcodec: 'avc1.4d401e', acodec: 'none', width: 854, height: 480,
+    url: 'https://rr1---sn-test.googlevideo.com/v480', http_headers: { 'User-Agent': 'UA/1' }, ...over,
+  });
+  const low = f({ width: 640, height: 360, url: 'https://rr1---sn-test.googlevideo.com/v360' });
+  assert.deepEqual(pickVideoSource([low, f({}), f({ width: 1280, height: 720 })]), { url: 'https://rr1---sn-test.googlevideo.com/v480', user_agent: 'UA/1' });
+  assert.equal(pickVideoSource([f({ acodec: 'mp4a', url: 'https://a.googlevideo.com/muxed' }), f({})])?.url, 'https://rr1---sn-test.googlevideo.com/v480', 'silent beats muxed');
+  assert.ok(pickVideoSource([f({ width: 480, height: 854 })]), 'vertical videos count by their short edge');
+  for (const bad of [
+    { url: 'https://evil.example/v' }, { url: 'https://googlevideo.com.evil.example/v' }, { url: 'http://a.googlevideo.com/v' },
+    { url: 'https://a.googlevideo.com:8443/v' }, { url: 'https://u:p@a.googlevideo.com/v' }, { protocol: 'm3u8_native' }, { vcodec: 'vp9' }, { ext: 'webm' },
+  ]) assert.equal(pickVideoSource([f(bad)]), null, JSON.stringify(bad));
+  assert.equal(pickVideoSource(undefined), null);
+  assert.equal(pickVideoSource([f({ http_headers: { 'User-Agent': 'a\r\nx: y' } })])?.user_agent, null);
 });
 
 test('parseYtDlpOutput unwraps single-entry ytsearch containers and rejects real playlists', () => {

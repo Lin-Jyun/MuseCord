@@ -1,0 +1,24 @@
+:root { color-scheme: dark; font-family: system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html, body { height: 100%; background: #000; color: #f4f4f6; overflow: hidden; }
+#video, #cover, #cover-bg { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#cover-bg { object-fit: cover; filter: blur(40px) brightness(0.45); transform: scale(1.15); }
+#cover { inset: 12% 0 22%; height: 66%; }
+#notice { position: fixed; inset: 0; display: grid; place-content: center; gap: 8px; padding: 24px; text-align: center; }
+#notice h1 { font-size: clamp(16px, 4vw, 26px); font-weight: 600; }
+#notice p { color: #b7b7c2; font-size: clamp(12px, 2.4vw, 16px); line-height: 1.6; }
+#bar {
+  position: fixed; inset: auto 0 0; padding: 48px max(20px, env(safe-area-inset-left)) calc(16px + env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.8)); transition: opacity 0.3s;
+}
+body.quiet:not(.paused) #bar { opacity: 0; }
+.row { display: flex; align-items: baseline; gap: 16px; }
+#title { flex: 1; min-width: 0; font-size: clamp(14px, 2.2vw, 20px); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#time { font-variant-numeric: tabular-nums; font-size: 14px; color: #d5d5dd; }
+#track { height: 4px; margin: 10px 0 8px; border-radius: 2px; background: rgb(255 255 255 / 0.25); overflow: hidden; }
+#fill { height: 100%; width: 0; background: #8b7cf6; }
+#next { font-size: 13px; color: #c3c3cd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Discord's picture-in-picture tile */
+@media (max-height: 260px) { #bar { padding: 20px 10px 8px; } #next, #time { display: none; } }
+@media (prefers-reduced-motion: reduce) { #bar { transition: none; } }

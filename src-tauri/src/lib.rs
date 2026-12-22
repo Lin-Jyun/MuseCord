@@ -262,6 +262,11 @@ async fn copy_local_api_token() -> Result<(), String> {
     copy_secret_with_auto_clear(vault::ensure_local_api_token, "本機 API Token").await
 }
 
+#[tauri::command]
+async fn copy_theater_token() -> Result<(), String> {
+    copy_secret_with_auto_clear(vault::ensure_theater_token, "影片 Worker 用 THEATER_TOKEN").await
+}
+
 pub(crate) fn open_logs_dir_impl() -> Result<(), String> {
     let dir = sidecar::logs_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("無法建立日誌資料夾: {e}"))?;
@@ -359,6 +364,7 @@ pub fn run() {
             relay_generate_tokens,
             copy_relay_token,
             copy_local_api_token,
+            copy_theater_token,
             open_logs_dir,
             update_check,
             update_install,

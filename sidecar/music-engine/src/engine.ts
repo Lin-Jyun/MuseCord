@@ -6,8 +6,9 @@ import { checkDurationLimit, checkPermission, checkQueueLimits, normalizeVolume,
 import { buildFfmpegArgs, buildYtDlpArgs, isToolFileAvailable, sanitizeToolError } from './commands.ts';
 import { pipedStdio, ProcessRunner } from './process.ts';
 import type { ChildProcessLike } from './process.ts';
+import { randomBytes } from 'node:crypto';
 import { DEFAULT_RESOLVE_TIMEOUT_MS, TrackResolver } from './resolver.ts';
-import type { ResolvedTrack } from './resolver.ts';
+import type { ResolvedTrack, VideoSource } from './resolver.ts';
 import type { PlaybackHandle, VoiceBackend } from './voice-backend.ts';
 import type {
   ConfigureResult,
@@ -37,9 +38,12 @@ interface TrackItem {
   requested_by: string;
   requester_name: string | null;
   audio_url: string;
+  video: VideoSource | null;
 }
 
 interface ActiveTrack extends TrackItem {
+  /** Random per playback, so the same song queued twice still counts as a new track. */
+  id: string;
   startedAt: number | null;
   pausedAt: number | null;
   pausedTotal: number;
@@ -70,6 +74,14 @@ interface VoiceTarget {
   guildId: string;
   channelId: string;
 }
+
+export type TheaterNow =
+  | { track: null }
+  | {
+      track: { id: string; title: string; duration_seconds: number | null; thumbnail_url: string | null; has_video: boolean };
+      position_ms: number;
+      paused: boolean;
+    };
 
 export interface MusicEngineOptions {
   backend: VoiceBackend;
@@ -299,6 +311,28 @@ export class MusicEngine {
       requested_by: item.requested_by,
       requester_name: item.requester_name,
     }));
+  }
+
+  /* --------------------------- theater ----------------------------- */
+
+  /** Precise playback position for the optional video view (MusicState only has whole seconds). */
+  theaterNow(): TheaterNow {
+    const t = this.current;
+    if (!t) return { track: null };
+    return {
+      track: { id: t.id, title: t.title, duration_seconds: t.duration_seconds, thumbnail_url: t.thumbnail_url, has_video: t.video !== null },
+      position_ms: Math.round(t.handle?.positionMs?.() ?? this.positionSeconds(t) * 1000),
+      // Before the first audio packet the picture has to wait as well.
+      paused: this.status !== 'playing',
+    };
+  }
+
+  /** Signed video URL of the current track, for the daemon only (never part of MusicState or logs). */
+  theaterSource(raw: unknown): VideoSource {
+    const id = asRecord(raw)?.track_id;
+    const t = this.current;
+    if (!t || t.id !== id || !t.video) throw new EngineError('NO_ACTIVE_TRACK', '目前沒有可顯示的影片。');
+    return { ...t.video };
   }
 
   /* ---------------------------- state ------------------------------ */
@@ -642,6 +676,7 @@ export class MusicEngine {
       requested_by: requestedBy,
       requester_name: requesterName,
       audio_url: resolved.audio_url,
+      video: resolved.video,
     };
 
     // Already connected to the requested channel?
@@ -782,6 +817,7 @@ export class MusicEngine {
     if (options.resetIdle) this.cancelIdle();
     const active: ActiveTrack = {
       ...item,
+      id: randomBytes(16).toString('hex'),
       startedAt: null,
       pausedAt: null,
       pausedTotal: 0,

@@ -301,6 +301,7 @@ export class DiscordVoiceBackend implements VoiceBackend {
     this.subscription = subscription;
 
     const handle: PlaybackHandle = {
+      positionMs: () => resource.playbackDuration,
       pause: () => {
         if (finished) return;
         try {

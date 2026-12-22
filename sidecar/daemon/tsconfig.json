@@ -12,5 +12,5 @@
     "types": ["node"],
     "lib": ["ES2023", "DOM"]
   },
-  "include": ["src/**/*.ts", "../../tests/daemon/**/*.ts", "../../tests/relay/**/*.ts", "../../relay/src/hub.ts"]
+  "include": ["src/**/*.ts", "../../tests/daemon/**/*.ts", "../../tests/relay/**/*.ts", "../../relay/src/hub.ts", "../../tests/theater/**/*.ts", "../../theater/src/hub.ts", "../../theater/src/router.ts"]
 }

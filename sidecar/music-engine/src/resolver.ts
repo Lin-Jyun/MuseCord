@@ -9,6 +9,13 @@ export interface ResolvedTrack {
   thumbnail_url: string | null;
   /** Direct http(s) audio stream URL from yt-dlp metadata. Never exposed in MusicState. */
   audio_url: string;
+  /** Silent-video companion for the optional theater view; null when YouTube offers none. Never in MusicState. */
+  video: VideoSource | null;
+}
+
+export interface VideoSource {
+  url: string;
+  user_agent: string | null;
 }
 
 export interface ResolveOptions {
@@ -28,6 +35,36 @@ const MAX_STDERR_CHARS = 8192;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const MAX_VIDEO_EDGE = 480;
+
+/**
+ * Pick the best H.264 MP4 up to 480p from the formats yt-dlp already listed (no second lookup).
+ * Only plain https googlevideo URLs qualify: the daemon fetches them on behalf of viewers.
+ */
+export function pickVideoSource(formats: unknown): VideoSource | null {
+  if (!Array.isArray(formats)) return null;
+  let best: { source: VideoSource; edge: number; silent: boolean } | null = null;
+  for (const f of formats) {
+    if (!isObject(f) || f.ext !== 'mp4' || f.protocol !== 'https') continue;
+    if (typeof f.vcodec !== 'string' || !f.vcodec.startsWith('avc1')) continue;
+    if (typeof f.width !== 'number' || typeof f.height !== 'number' || typeof f.url !== 'string' || f.url.length > 8192) continue;
+    const edge = Math.min(f.width, f.height); // vertical videos are limited by their width
+    if (!(edge > 0 && edge <= MAX_VIDEO_EDGE)) continue;
+    let url: URL;
+    try {
+      url = new URL(f.url);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.googlevideo.com') || url.port || url.username || url.password) continue;
+    const silent = f.acodec === 'none';
+    if (best && (edge < best.edge || (edge === best.edge && (best.silent || !silent)))) continue;
+    const ua = isObject(f.http_headers) ? f.http_headers['User-Agent'] : null;
+    best = { source: { url: f.url, user_agent: typeof ua === 'string' && /^[\x20-\x7e]{1,500}$/.test(ua) ? ua : null }, edge, silent };
+  }
+  return best?.source ?? null;
 }
 
 /**
@@ -132,7 +169,7 @@ export function extractTrackFromInfo(root: unknown, options: ParseOutputOptions 
     }
   }
 
-  return { title, duration_seconds: duration, thumbnail_url: thumbnail, audio_url: audioUrl };
+  return { title, duration_seconds: duration, thumbnail_url: thumbnail, audio_url: audioUrl, video: pickVideoSource(record.formats) };
 }
 
 function resolvedErrorFromStderr(stderr: string): string {
