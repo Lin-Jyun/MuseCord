@@ -1,4 +1,5 @@
 import { guestGuard } from './access.ts';
+import { imageGuard, type ImageAttachment } from './attachments.ts';
 import { validateEndpoint, type MemoryWritePolicy, type MuseConfig } from './config.ts';
 import type { Logger } from './logger.ts';
 import type { MemoryScope } from './db.ts';
@@ -16,6 +17,8 @@ export interface MuseInboundMessage {
   /** Separate conversations per speaker: owner | friend:<id> | public:<channel>:<user>. */
   conversationKey: string;
   content: string;
+  /** Images attached to this message (links only). Absent when there are none. */
+  attachments?: ImageAttachment[];
   timestamp: string;
   /** Active persona (null = Muse as itself). */
   persona: { id: string; name: string; emoji: string; prompt: string } | null;
@@ -163,7 +166,16 @@ export class HttpMuseAdapter implements MuseAdapter {
                 input.privacyContext ? privacySystemPrompt(input.privacyContext) : null,
               ),
               ...((m) => (m ? [{ role: 'system', content: m }] : []))(memoryPrompt(input.memoryPolicy?.injectEntries ?? [])),
-              { role: 'user', content: input.content },
+              ...((i) => (i ? [{ role: 'system', content: i }] : []))(imageGuard(input.attachments)),
+              {
+                role: 'user',
+                content: input.attachments?.length
+                  ? [
+                      { type: 'text', text: input.content },
+                      ...input.attachments.map((a) => ({ type: 'image_url', image_url: { url: a.url } })),
+                    ]
+                  : input.content,
+              },
             ],
             user: input.authorId,
             stream: false,
@@ -242,7 +254,8 @@ export class HttpMuseAdapter implements MuseAdapter {
         throw new MuseError('Muse 回報速率限制（429），請稍後再試', 'rate_limited', 429, this.kind === 'http_web');
       }
       if (res.status >= 400 && res.status < 500) {
-        throw new MuseError(`Muse 拒絕請求（HTTP ${res.status}）`, `http_${res.status}`, res.status);
+        const hint = input.attachments?.length && [400, 415, 422].includes(res.status) ? '；目前的模型或端點可能不支援看圖' : '';
+        throw new MuseError(`Muse 拒絕請求（HTTP ${res.status}）${hint}`, `http_${res.status}`, res.status);
       }
       if (attempt < maxRetries) {
         await this.sleep(500 * 2 ** attempt);

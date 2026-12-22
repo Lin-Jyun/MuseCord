@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LocalApi } from './api.ts';
+import { IMAGE_ONLY_PROMPT, selectImages } from './attachments.ts';
 import { ConfigError, type Config, type ConfigStore } from './config.ts';
 import type { ReplyStatus, Store } from './db.ts';
 import { DiscordRest, TokenRejectedError } from './discord-rest.ts';
@@ -993,6 +994,15 @@ export class Daemon {
       return;
     }
 
+    const { images, notices } = selectImages(msg.attachments);
+    if (!decision.content && images.length === 0) {
+      const reason = notices.join('；') || '沒有可以查看的圖片';
+      this.enqueue(async () => void (await this.replies.reply(msg.id, `⚠️ ${reason}。`)));
+      return;
+    }
+    let content = decision.content || IMAGE_ONLY_PROMPT;
+    if (notices.length) content += `\n\n（MuseCord 註記：${notices.join('；')}。請在回覆中告訴對方。）`;
+
     const privacyContext = drawPrivacyContext(
       visibility,
       msg.guild_id ?? null,
@@ -1009,7 +1019,8 @@ export class Daemon {
       isDM: decision.isDM,
       trustScope: decision.trustScope,
       conversationKey: conversationKey(decision.trustScope, msg.author.id, msg.channel_id),
-      content: decision.content,
+      content,
+      ...(images.length ? { attachments: images } : {}),
       timestamp: msg.timestamp ?? new Date().toISOString(),
       persona: this.personaForAi(),
       visibility,

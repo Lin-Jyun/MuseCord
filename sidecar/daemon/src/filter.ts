@@ -1,3 +1,5 @@
+import type { DiscordAttachment } from './attachments.ts';
+
 /** Minimal subset of a Discord MESSAGE_CREATE payload that the filter reads. */
 export interface DiscordMessage {
   id: string;
@@ -9,6 +11,7 @@ export interface DiscordMessage {
   author: { id: string; username?: string; global_name?: string | null; bot?: boolean };
   member?: { nick?: string | null };
   mentions?: Array<{ id: string }>;
+  attachments?: DiscordAttachment[];
   timestamp?: string;
 }
 
@@ -80,7 +83,8 @@ export function evaluateMessage(msg: DiscordMessage, ctx: FilterContext): Filter
 
   const mentionRe = new RegExp(`<@!?${ctx.botUserId}>`, 'g');
   const content = (msg.content ?? '').replace(mentionRe, '').trim();
-  if (!content) return { accept: false, reason: 'no_content' };
+  // Text may be empty when files are attached; the daemon decides which of them are usable images.
+  if (!content && !msg.attachments?.length) return { accept: false, reason: 'no_content' };
 
   const authorDisplayName = msg.member?.nick || msg.author.global_name || msg.author.username || msg.author.id;
   return { accept: true, isDM, trustScope, content, authorDisplayName };

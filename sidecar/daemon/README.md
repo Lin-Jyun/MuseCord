@@ -9,6 +9,7 @@
 | `src/daemon.ts` | 協調器：bootstrap / config / bot 生命週期 / 狀態事件 / 訊息處理佇列 |
 | `src/gateway.ts` | Discord Gateway v10：jitter heartbeat + ACK 殭屍偵測、IDENTIFY/RESUME、Invalid Session、op 7、Fatal close code |
 | `src/filter.ts` | 多伺服器白名單 `allowedGuildIds` + Trusted Sender（Default Deny）；丟棄的訊息不入庫、不送 Muse、不記內容 |
+| `src/attachments.ts` | 看圖：挑出 PNG/JPG/WebP/GIF（≤ 10 MB、最多 4 張），只轉交 Discord CDN 的 https 連結，不下載、不存檔 |
 | `src/idempotency.ts` | 回覆狀態機 `queued → sending → sent｜failed｜unknown`；write-ahead、per-source 鎖、`unknown` 不自動重送 |
 | `src/db.ts` | SQLite schema（v0.3.0 新增 `memories`、`placeholder_message_id`、`blocked_privacy`）、崩潰復原 `sending → unknown` |
 | `src/privacy.ts` | 公開頻道 PII / 自訂敏感詞 / 密鑰掃描（NFKC、零寬、空白規避）、隱私提示詞、安全進度標籤 |
@@ -36,7 +37,7 @@ $env:MUSECORD_DAEMON_CMD = "node C:\Users\user\orca\projects\Home\musecord\sidec
 ```
 
 ## Muse HTTP 請求格式
-- `openai_chat`：`POST {endpoint}` `{ model?, messages:[...system(人設/訪客限制/隱私提示/已核准記憶), {role:"user",content}], user, stream:false }` → 讀 `choices[0].message.content`（與 `tool_calls`、`memory_proposals`）。
+- `openai_chat`：`POST {endpoint}` `{ model?, messages:[...system(人設/訪客限制/隱私提示/已核准記憶), {role:"user",content}], user, stream:false }`（附圖時 `content` 改為 `text` + `image_url` 陣列，模型要支援看圖並能讀取網址） → 讀 `choices[0].message.content`（與 `tool_calls`、`memory_proposals`）。
 - `simple` / `http_web`：`POST {endpoint}` `{ message: MuseInboundMessage }` → 讀 `text` | `reply` | `content`，可選 `toolCalls`。
 - 回 `202`/`204` = 非同步模式：daemon 不自動回覆，等 Muse 之後呼叫 `POST /reply`。
 - `http_web` 回 `401/403` 或 `{ "error": "captcha" | "login_required" }` → 停止重試並發系統匣通知。

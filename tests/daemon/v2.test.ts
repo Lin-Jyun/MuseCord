@@ -242,6 +242,57 @@ test('daemon relay e2e: message → Worker inbox → Muse claims (persona + scop
   void museReplies;
 });
 
+const image = (over: Record<string, unknown> = {}) => ({
+  id: '910000000000000001', filename: 'chart.png', content_type: 'image/png', size: 1000, width: 800, height: 600,
+  url: 'https://cdn.discordapp.com/attachments/1/2/chart.png?ex=aa&is=bb&hm=SIGNATURE', ...over,
+});
+
+test('daemon relay e2e: images reach Muse as links for owner, friend and public; link never logged', async () => {
+  const hub = new Hub(memSql());
+  const s = await daemonWith(
+    {
+      muse: { kind: 'relay' }, relay: { url: RELAY_URL, poll_interval_ms: 1000 },
+      access: { friends: { enabled: true, user_ids: [FRIEND_ID] }, public_channels: { enabled: true, channel_ids: [PUBLIC_CH] } },
+    },
+    (url, call) => {
+      if (!url.startsWith(RELAY_URL)) return undefined;
+      const p = new URL(url).pathname;
+      if (p === '/daemon/inbox') return json(200, hub.daemonInbox(call.body));
+      if (p === '/daemon/outbox') return json(200, hub.daemonOutbox(20));
+      return json(200, {});
+    },
+  );
+  s.send(message({ id: '774000000000000001', content: `<@${BOT_ID}>`, attachments: [image()] }));
+  s.send(message({ id: '774000000000000002', content: `<@${BOT_ID}> 分析`, author: { id: FRIEND_ID, username: 'f' }, attachments: [image(), image({ size: 99_000_000 })] }));
+  s.send(message({ id: '774000000000000003', content: `<@${BOT_ID}> 這張`, author: { id: STRANGER_ID, username: 'p' }, channel_id: PUBLIC_CH, attachments: Array.from({ length: 4 }, () => image()) }));
+  s.send(message({ id: '774000000000000004', content: `<@${BOT_ID}> 純文字` }));
+  await new Promise((r) => setTimeout(r, 80));
+  const byId = new Map((hub.museClaim({ max: 5 }).messages as any[]).map((m) => [m.messageId, m]));
+  const [own, friend, pub, text] = [1, 2, 3, 4].map((n) => byId.get(`77400000000000000${n}`));
+  assert.equal(own.attachments[0].url, image().url);
+  assert.match(own.content, /只傳了圖片/);
+  assert.equal(friend.attachments.length, 1);
+  assert.match(friend.content, /^分析\n\n（MuseCord 註記：超過 10 MB/);
+  assert.equal(pub.trustScope, 'public');
+  assert.equal(pub.attachments.length, 4);
+  assert.equal(pub.content, '這張');
+  assert.equal('attachments' in text, false);
+  await s.daemon.shutdown();
+  assert.ok(!scanDir(path.join(s.dir, 'logs')).includes('SIGNATURE'), 'signed image link never logged');
+});
+
+test('daemon: only an unsupported file → explains why without calling Muse; commands still win over images', async () => {
+  const s = await daemonWith({});
+  s.send(message({ id: '775000000000000001', content: `<@${BOT_ID}>`, attachments: [image({ filename: 'a.pdf', content_type: 'application/pdf' })] }));
+  await s.daemon.idle();
+  assert.equal(s.posts().length, 1);
+  assert.match(s.posts()[0].body.content, /^⚠️ 目前只看得懂 PNG、JPG、WebP、GIF/);
+  s.send(message({ id: '775000000000000002', content: `<@${BOT_ID}> !人設 claude`, attachments: [image()] }));
+  await s.daemon.idle();
+  assert.equal(s.config.get().active_persona_id, 'claude-chan');
+  await s.daemon.shutdown();
+});
+
 test('daemon relay: wrong DAEMON_TOKEN → relay status shows a clear error, message stays queued', async () => {
   const s = await daemonWith({ muse: { kind: 'relay' }, relay: { url: RELAY_URL, poll_interval_ms: 1000 } }, (url) =>
     url.startsWith(RELAY_URL) ? json(401, { error: 'unauthorized' }) : undefined,
