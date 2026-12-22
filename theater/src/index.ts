@@ -53,7 +53,7 @@ export class Theater extends DurableObject<Env> {
     }
     if (r?.kind === 'video') {
       try {
-        const m = await this.hub.media(r.track, req.headers.get('range'));
+        const m = await this.hub.media(r.track, r.format, req.headers.get('range'));
         return new Response(m.body as BodyInit | null, { status: m.status, headers: m.headers });
       } catch (err) {
         return err instanceof MediaError ? plain(err.status, err.message) : plain(500, 'internal');
@@ -67,8 +67,9 @@ export class Theater extends DurableObject<Env> {
   }
 
   webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): void {
-    // Viewers only listen; whatever they send is ignored.
-    if (this.ctx.getTags(ws).includes('daemon')) this.hub.onDaemonMessage(data);
+    if (this.ctx.getTags(ws).includes('daemon')) return this.hub.onDaemonMessage(data);
+    // Viewers only listen. Their short playback reports go to `wrangler tail` and nowhere else.
+    if (typeof data === 'string' && data.length <= 600) console.log('viewer', data);
   }
 
   webSocketClose(ws: WebSocket, code: number): void {

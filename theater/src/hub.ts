@@ -6,12 +6,15 @@ export interface Sock {
   close(code?: number, reason?: string): void;
 }
 
+export type Format = 'mp4' | 'webm';
+const MIME: Record<Format, string> = { mp4: 'video/mp4', webm: 'video/webm' };
+
 export interface TrackInfo {
   /** Unguessable id chosen by MuseCord; knowing it is what grants access to the media routes. */
   id: string;
   title: string;
   duration: number | null;
-  video: boolean;
+  formats: Format[];
   thumb: string | null;
 }
 
@@ -83,7 +86,7 @@ export function parseState(raw: any): PlayState | null {
   const t = raw.track;
   const track: TrackInfo | null =
     t && typeof t === 'object' && typeof t.id === 'string' && TRACK.test(t.id)
-      ? { id: t.id, title: text(t.title, 300), duration: seconds(t.duration), video: t.video === true, thumb: typeof t.thumb === 'string' ? text(t.thumb, 2000) : null }
+      ? { id: t.id, title: text(t.title, 300), duration: seconds(t.duration), formats: Array.isArray(t.formats) ? (['mp4', 'webm'] as const).filter((f) => t.formats.includes(f)) : t.video === true ? ['mp4'] : [], thumb: typeof t.thumb === 'string' ? text(t.thumb, 2000) : null }
       : null;
   return {
     track,
@@ -163,7 +166,7 @@ export class Hub {
     const s = this.room?.state ?? null;
     if (!s) return JSON.stringify({ t: 'state', online: this.env.daemon() !== null, track: null, position_ms: 0, paused: false, queue: [] });
     const elapsed = s.track && !s.paused ? Math.max(0, this.env.now() - this.room!.at) : 0;
-    const track = s.track && { id: s.track.id, title: s.track.title, duration: s.track.duration, video: s.track.video, thumb: s.track.thumb !== null };
+    const track = s.track && { id: s.track.id, title: s.track.title, duration: s.track.duration, formats: s.track.formats, thumb: s.track.thumb !== null };
     return JSON.stringify({ t: 'state', online: true, track, position_ms: s.position_ms + elapsed, paused: s.paused, queue: s.queue });
   }
 
@@ -185,34 +188,34 @@ export class Hub {
   }
 
   /** Answers one Range request with at most one block; browsers simply ask for the next part. */
-  async media(track: string, range: string | null): Promise<{ status: number; headers: Record<string, string>; body: Uint8Array | null }> {
+  async media(track: string, format: Format, range: string | null): Promise<{ status: number; headers: Record<string, string>; body: Uint8Array | null }> {
     const t = this.room?.state?.track;
-    if (!t || t.id !== track || !t.video) throw new MediaError(404, 'no such video');
+    if (!t || t.id !== track || !t.formats.includes(format)) throw new MediaError(404, 'no such video');
     const m = /^bytes=(\d{0,15})-(\d{0,15})$/.exec(range ?? '');
     if (!m || (m[1] === '' && m[2] === '')) throw new MediaError(400, 'range required');
     let start: number;
     let end = Infinity;
     if (m[1] === '') {
-      const { total } = await this.block(track, 0);
+      const { total } = await this.block(track, format, 0);
       start = Math.max(0, total - Number(m[2]));
     } else {
       start = Number(m[1]);
       if (m[2] !== '') end = Number(m[2]);
       if (end < start) throw new MediaError(400, 'bad range');
     }
-    const known = this.cache.get(`${track}:0`)?.total;
+    const known = this.cache.get(`${track}.${format}:0`)?.total;
     if (known !== undefined && start >= known) return { status: 416, headers: { 'content-range': `bytes */${known}` }, body: null };
     const index = Math.floor(start / BLOCK);
-    const block = await this.block(track, index);
+    const block = await this.block(track, format, index);
     const offset = index * BLOCK;
     if (start >= offset + block.bytes.length) return { status: 416, headers: { 'content-range': `bytes */${block.total}` }, body: null };
     const last = Math.min(end, offset + block.bytes.length - 1);
     // Block 0 is mostly the file index; reading ahead only pays off once playback is under way.
-    if (index > 0 && (index + 1) * BLOCK < block.total) void this.block(track, index + 1).catch(() => undefined);
+    if (index > 0 && (index + 1) * BLOCK < block.total) void this.block(track, format, index + 1).catch(() => undefined);
     return {
       status: 206,
       headers: {
-        'content-type': 'video/mp4',
+        'content-type': MIME[format],
         'accept-ranges': 'bytes',
         'content-length': String(last - start + 1),
         'content-range': `bytes ${start}-${last}/${block.total}`,
@@ -223,8 +226,8 @@ export class Hub {
     };
   }
 
-  private block(track: string, index: number): Promise<Block> {
-    const name = `${track}:${index}`;
+  private block(track: string, format: Format, index: number): Promise<Block> {
+    const name = `${track}.${format}:${index}`;
     const hit = this.cache.get(name);
     if (hit) {
       this.cache.delete(name); // refresh LRU order
@@ -233,7 +236,7 @@ export class Hub {
     }
     const running = this.inflight.get(name);
     if (running) return running;
-    const p = this.request(track, index).then((b) => {
+    const p = this.request(track, format, index).then((b) => {
       if (this.room?.state?.track?.id === track) {
         this.cache.set(name, b);
         // Keep block 0: every new viewer needs the file index.
@@ -250,14 +253,14 @@ export class Hub {
     return p;
   }
 
-  private request(track: string, index: number): Promise<Block> {
+  private request(track: string, format: Format, index: number): Promise<Block> {
     if (!this.env.daemon()) return Promise.reject(new MediaError(503, 'MuseCord disconnected'));
     if (this.pending.size >= MAX_PENDING) return Promise.reject(new MediaError(503, 'busy'));
     const id = this.nextId++;
     return new Promise<Block>((resolve, reject) => {
       const timer = setTimeout(() => this.fail(id, new MediaError(504, 'timed out')), TIMEOUT_MS);
       this.pending.set(id, { track, parts: [], size: 0, length: BLOCK, resolve, reject, timer });
-      this.toDaemon({ t: 'get', id, track, start: index * BLOCK, end: (index + 1) * BLOCK - 1 });
+      this.toDaemon({ t: 'get', id, track, format, start: index * BLOCK, end: (index + 1) * BLOCK - 1 });
     });
   }
 

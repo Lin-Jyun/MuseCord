@@ -3,6 +3,7 @@
 [hidden] { display: none !important; }
 html, body { height: 100%; background: #000; color: #f4f4f6; overflow: hidden; }
 #video, #cover, #cover-bg { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#video.loading { opacity: 0; }
 #cover-bg { object-fit: cover; filter: blur(40px) brightness(0.45); transform: scale(1.15); }
 #cover { inset: 12% 0 22%; height: 66%; }
 #notice { position: fixed; inset: 0; display: grid; place-content: center; gap: 8px; padding: 24px; text-align: center; }

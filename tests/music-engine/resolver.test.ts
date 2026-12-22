@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EngineError } from '../../sidecar/music-engine/src/errors.ts';
 import { buildYtDlpResolveArgs } from '../../sidecar/music-engine/src/commands.ts';
 import { ProcessRunner } from '../../sidecar/music-engine/src/process.ts';
-import { parseYtDlpOutput, pickVideoSource, TrackResolver } from '../../sidecar/music-engine/src/resolver.ts';
+import { parseYtDlpOutput, pickVideoSources, TrackResolver } from '../../sidecar/music-engine/src/resolver.ts';
 import { completeYtDlp, FakeProcesses, trackPayload, YTDLP } from './helpers.ts';
 
 function setup(): { processes: FakeProcesses; resolver: TrackResolver } {
@@ -32,7 +32,8 @@ test('parseYtDlpOutput extracts title, duration, thumbnail and audio URL', () =>
   });
 });
 
-test('pickVideoSource takes the best H.264 MP4 up to 480p and only from googlevideo', () => {
+test('pickVideoSources takes the best H.264 and VP9 up to 480p and only from googlevideo', () => {
+  const pickVideoSource = (formats: unknown) => pickVideoSources(formats)?.mp4 ?? null;
   const f = (over: Record<string, unknown>) => ({
     ext: 'mp4', protocol: 'https', vcodec: 'avc1.4d401e', acodec: 'none', width: 854, height: 480,
     url: 'https://rr1---sn-test.googlevideo.com/v480', http_headers: { 'User-Agent': 'UA/1' }, ...over,
@@ -45,6 +46,9 @@ test('pickVideoSource takes the best H.264 MP4 up to 480p and only from googlevi
     { url: 'https://evil.example/v' }, { url: 'https://googlevideo.com.evil.example/v' }, { url: 'http://a.googlevideo.com/v' },
     { url: 'https://a.googlevideo.com:8443/v' }, { url: 'https://u:p@a.googlevideo.com/v' }, { protocol: 'm3u8_native' }, { vcodec: 'vp9' }, { ext: 'webm' },
   ]) assert.equal(pickVideoSource([f(bad)]), null, JSON.stringify(bad));
+  const vp9 = f({ ext: 'webm', vcodec: 'vp9', url: 'https://a.googlevideo.com/vp9' });
+  assert.deepEqual(pickVideoSources([vp9]), { mp4: null, webm: { url: 'https://a.googlevideo.com/vp9', user_agent: 'UA/1' } });
+  assert.equal(pickVideoSources([{ ...vp9, vcodec: 'vp9.2' }]), null, 'no HDR');
   assert.equal(pickVideoSource(undefined), null);
   assert.equal(pickVideoSource([f({ http_headers: { 'User-Agent': 'a\r\nx: y' } })])?.user_agent, null);
 });

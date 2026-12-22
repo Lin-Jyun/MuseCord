@@ -8,7 +8,7 @@ import { pipedStdio, ProcessRunner } from './process.ts';
 import type { ChildProcessLike } from './process.ts';
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_RESOLVE_TIMEOUT_MS, TrackResolver } from './resolver.ts';
-import type { ResolvedTrack, VideoSource } from './resolver.ts';
+import type { ResolvedTrack, VideoFormat, VideoSource, VideoSources } from './resolver.ts';
 import type { PlaybackHandle, VoiceBackend } from './voice-backend.ts';
 import type {
   ConfigureResult,
@@ -38,7 +38,7 @@ interface TrackItem {
   requested_by: string;
   requester_name: string | null;
   audio_url: string;
-  video: VideoSource | null;
+  video: VideoSources | null;
 }
 
 interface ActiveTrack extends TrackItem {
@@ -78,7 +78,7 @@ interface VoiceTarget {
 export type TheaterNow =
   | { track: null }
   | {
-      track: { id: string; title: string; duration_seconds: number | null; thumbnail_url: string | null; has_video: boolean };
+      track: { id: string; title: string; duration_seconds: number | null; thumbnail_url: string | null; formats: VideoFormat[] };
       position_ms: number;
       paused: boolean;
     };
@@ -320,7 +320,7 @@ export class MusicEngine {
     const t = this.current;
     if (!t) return { track: null };
     return {
-      track: { id: t.id, title: t.title, duration_seconds: t.duration_seconds, thumbnail_url: t.thumbnail_url, has_video: t.video !== null },
+      track: { id: t.id, title: t.title, duration_seconds: t.duration_seconds, thumbnail_url: t.thumbnail_url, formats: (['mp4', 'webm'] as const).filter((f) => t.video?.[f]) },
       position_ms: Math.round(t.handle?.positionMs?.() ?? this.positionSeconds(t) * 1000),
       // Before the first audio packet the picture has to wait as well.
       paused: this.status !== 'playing',
@@ -329,10 +329,11 @@ export class MusicEngine {
 
   /** Signed video URL of the current track, for the daemon only (never part of MusicState or logs). */
   theaterSource(raw: unknown): VideoSource {
-    const id = asRecord(raw)?.track_id;
+    const p = asRecord(raw);
     const t = this.current;
-    if (!t || t.id !== id || !t.video) throw new EngineError('NO_ACTIVE_TRACK', '目前沒有可顯示的影片。');
-    return { ...t.video };
+    const source = p?.format === 'mp4' || p?.format === 'webm' ? t?.video?.[p.format] : null;
+    if (!t || t.id !== p?.track_id || !source) throw new EngineError('NO_ACTIVE_TRACK', '目前沒有可顯示的影片。');
+    return { ...source };
   }
 
   /* ---------------------------- state ------------------------------ */

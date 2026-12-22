@@ -56,7 +56,7 @@ function setup(opts: { fetch?: (url: string, init: any) => Response; token?: str
   const socks: Sock[] = [];
   const logs: string[] = [];
   const log = (m: string, x?: unknown) => void logs.push(m + JSON.stringify(x ?? ''));
-  const s = { now: { track: { id: T1, title: 'Song', duration_seconds: 200, thumbnail_url: null, has_video: true }, position_ms: 1000, paused: true } as TheaterNow | null, sources: 0 };
+  const s = { now: { track: { id: T1, title: 'Song', duration_seconds: 200, thumbnail_url: null, formats: ['mp4', 'webm'] }, position_ms: 1000, paused: true } as TheaterNow | null, sources: 0 };
   const client = new TheaterClient({
     logger: { debug: log, info: log, warn: log, error: log },
     getConfig: () => ({ enabled: opts.enabled ?? true, url: 'https://theater.example/', app_id: APP }),
@@ -135,19 +135,19 @@ test('serves a block: warm-up 403 is retried, frames carry the request id, the s
     },
   });
   const ws = await h.start();
-  ws.push({ t: 'get', id: 300, track: T1, start: 0, end: 1048575 });
+  ws.push({ t: 'get', id: 300, track: T1, format: 'mp4', start: 0, end: 1048575 });
   await until(() => ws.msgs.some((m) => m.t === 'end'), 'block served');
   assert.deepEqual(ws.msgs.find((m) => m.t === 'end'), { t: 'end', id: 300, total });
   assert.equal(ws.frames.reduce((a, f) => a + f.length - 4, 0), total);
   assert.ok(ws.frames.every((f) => new DataView(f.buffer, f.byteOffset).getUint32(0) === 300));
-  ws.push({ t: 'get', id: 301, track: T1, start: 0, end: 1048575 });
+  ws.push({ t: 'get', id: 301, track: T1, format: 'mp4', start: 0, end: 1048575 });
   await until(() => ws.msgs.filter((m) => m.t === 'end').length === 2, 'second block');
   assert.equal(h.s.sources, 1);
   assert.ok(!h.logs.join().includes('sig=secret'));
   h.client.stop();
 });
 
-test('an expired link falls back to the cover; bad requests and foreign redirects are refused', async () => {
+test('an expired link is withdrawn; bad requests and foreign redirects are refused', async () => {
   let mode = 'ok';
   const h = setup({
     fetch: () =>
@@ -157,19 +157,19 @@ test('an expired link falls back to the cover; bad requests and foreign redirect
   });
   const ws = await h.start();
   const errs = () => ws.msgs.filter((m) => m.t === 'err').map((m) => m.id);
-  ws.push({ t: 'get', id: 1, track: T1, start: 0, end: 5_000_000 });
-  ws.push({ t: 'get', id: 2, track: T1, start: -1, end: 5 });
-  ws.push({ t: 'get', id: 3, track: 5, start: 0, end: 5 });
+  ws.push({ t: 'get', id: 1, track: T1, format: 'mp4', start: 0, end: 5_000_000 });
+  ws.push({ t: 'get', id: 2, track: T1, format: 'mp4', start: -1, end: 5 });
+  ws.push({ t: 'get', id: 3, track: 5, format: 'mp4', start: 0, end: 5 });
   assert.deepEqual(errs(), [1, 2, 3]);
   mode = 'redirect';
-  ws.push({ t: 'get', id: 4, track: T1, start: 0, end: 5 });
+  ws.push({ t: 'get', id: 4, track: T1, format: 'mp4', start: 0, end: 5 });
   await until(() => errs().includes(4), 'redirect refused');
   mode = 'ok';
-  ws.push({ t: 'get', id: 5, track: T1, start: 0, end: 5 });
+  ws.push({ t: 'get', id: 5, track: T1, format: 'mp4', start: 0, end: 5 });
   await until(() => ws.msgs.some((m) => m.t === 'end' && m.id === 5), 'ok');
   mode = 'gone';
-  ws.push({ t: 'get', id: 6, track: T1, start: 0, end: 5 });
-  await until(() => ws.states().at(-1).state.track.video === false, 'viewers told to use the cover');
+  ws.push({ t: 'get', id: 6, track: T1, format: 'mp4', start: 0, end: 5 });
+  await until(() => ws.states().at(-1).state.track.formats.join() === 'webm', 'viewers told to use the other format');
   h.client.stop();
 });
 

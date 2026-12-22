@@ -24,11 +24,12 @@ test('theater.now follows the audio position; the video URL is only given out fo
   const now = h.engine.theaterNow();
   assert.ok(now.track);
   assert.match(now.track.id, /^[a-f0-9]{32}$/);
-  assert.equal(now.track.has_video, true);
+  assert.deepEqual(now.track.formats, ['mp4']);
   assert.equal(now.position_ms, 12_340);
   assert.equal(now.paused, false);
-  assert.deepEqual(h.engine.theaterSource({ track_id: now.track.id }), { url: VIDEO, user_agent: 'UA/1' });
-  assert.throws(() => h.engine.theaterSource({ track_id: 'f'.repeat(32) }));
+  assert.deepEqual(h.engine.theaterSource({ track_id: now.track.id, format: 'mp4' }), { url: VIDEO, user_agent: 'UA/1' });
+  assert.throws(() => h.engine.theaterSource({ track_id: 'f'.repeat(32), format: 'mp4' }));
+  assert.throws(() => h.engine.theaterSource({ track_id: now.track!.id, format: 'webm' }), 'not offered');
   assert.throws(() => h.engine.theaterSource(null));
 
   h.engine.pause();

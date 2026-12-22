@@ -10,13 +10,17 @@ export interface ResolvedTrack {
   /** Direct http(s) audio stream URL from yt-dlp metadata. Never exposed in MusicState. */
   audio_url: string;
   /** Silent-video companion for the optional theater view; null when YouTube offers none. Never in MusicState. */
-  video: VideoSource | null;
+  video: VideoSources | null;
 }
 
 export interface VideoSource {
   url: string;
   user_agent: string | null;
 }
+
+export type VideoFormat = 'mp4' | 'webm';
+/** At least one is set. Discord's desktop app fails to decode H.264 on some PCs, hence the VP9 twin. */
+export type VideoSources = Record<VideoFormat, VideoSource | null>;
 
 export interface ResolveOptions {
   signal?: AbortSignal;
@@ -39,16 +43,21 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 const MAX_VIDEO_EDGE = 480;
 
-/**
- * Pick the best H.264 MP4 up to 480p from the formats yt-dlp already listed (no second lookup).
- * Only plain https googlevideo URLs qualify: the daemon fetches them on behalf of viewers.
- */
-export function pickVideoSource(formats: unknown): VideoSource | null {
+/** H.264 MP4 and VP9 WebM up to 480p from the formats yt-dlp already listed (no second lookup). */
+export function pickVideoSources(formats: unknown): VideoSources | null {
+  const mp4 = pickVideoSource(formats, 'mp4');
+  const webm = pickVideoSource(formats, 'webm');
+  return mp4 || webm ? { mp4, webm } : null;
+}
+
+/** Only plain https googlevideo URLs qualify: the daemon fetches them on behalf of viewers. */
+function pickVideoSource(formats: unknown, format: VideoFormat): VideoSource | null {
   if (!Array.isArray(formats)) return null;
+  const codec = format === 'mp4' ? /^avc1/ : /^vp0?9(\.0|$)/; // vp9.2 is HDR
   let best: { source: VideoSource; edge: number; silent: boolean } | null = null;
   for (const f of formats) {
-    if (!isObject(f) || f.ext !== 'mp4' || f.protocol !== 'https') continue;
-    if (typeof f.vcodec !== 'string' || !f.vcodec.startsWith('avc1')) continue;
+    if (!isObject(f) || f.ext !== format || f.protocol !== 'https') continue;
+    if (typeof f.vcodec !== 'string' || !codec.test(f.vcodec)) continue;
     if (typeof f.width !== 'number' || typeof f.height !== 'number' || typeof f.url !== 'string' || f.url.length > 8192) continue;
     const edge = Math.min(f.width, f.height); // vertical videos are limited by their width
     if (!(edge > 0 && edge <= MAX_VIDEO_EDGE)) continue;
@@ -169,7 +178,7 @@ export function extractTrackFromInfo(root: unknown, options: ParseOutputOptions 
     }
   }
 
-  return { title, duration_seconds: duration, thumbnail_url: thumbnail, audio_url: audioUrl, video: pickVideoSource(record.formats) };
+  return { title, duration_seconds: duration, thumbnail_url: thumbnail, audio_url: audioUrl, video: pickVideoSources(record.formats) };
 }
 
 function resolvedErrorFromStderr(stderr: string): string {

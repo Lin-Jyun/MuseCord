@@ -1,9 +1,11 @@
+import type { Format } from './hub.ts';
+
 // HTTP helpers. Kept free of Workers-only imports so they can be tested in Node.
 
 export type Route =
   | { kind: 'daemon' }
   | { kind: 'ws'; key: string | null; instance: string | null }
-  | { kind: 'video'; track: string }
+  | { kind: 'video'; track: string; format: Format }
   | { kind: 'thumb'; track: string }
   | null;
 
@@ -11,8 +13,10 @@ export function route(method: string, url: URL): Route {
   if (method !== 'GET') return null;
   if (url.pathname === '/daemon') return { kind: 'daemon' };
   if (url.pathname === '/ws') return { kind: 'ws', key: url.searchParams.get('key'), instance: url.searchParams.get('instance') };
-  const m = /^\/(video|thumb)\/([a-f0-9]{32})$/.exec(url.pathname);
-  return m ? { kind: m[1] as 'video' | 'thumb', track: m[2] } : null;
+  const v = /^\/video\/([a-f0-9]{32})\.(mp4|webm)$/.exec(url.pathname);
+  if (v) return { kind: 'video', track: v[1], format: v[2] as Format };
+  const t = /^\/thumb\/([a-f0-9]{32})$/.exec(url.pathname);
+  return t ? { kind: 'thumb', track: t[1] } : null;
 }
 
 const sha256 = async (s: string) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));

@@ -169,7 +169,7 @@ export class Daemon {
       getConfig: () => this.cfg.theater,
       getToken: () => this.secrets?.theater_token ?? null,
       now: () => this.music.theaterNow(),
-      source: (id) => this.music.theaterSource(id),
+      source: (id, format) => this.music.theaterSource(id, format),
       onChange: () => this.scheduleStatus(),
       fetchImpl: o.fetchImpl,
       createSocket: o.theaterSocket,
@@ -313,14 +313,21 @@ export class Daemon {
     };
   }
 
+  /** Links MuseCord itself adds hold Discord IDs, which can pass for card numbers (about one in ten does). */
+  private withoutOwnLinks(content: string): string {
+    let out = content;
+    if (this.botUser?.id) out = out.replaceAll(musicInviteUrl(this.botUser.id), ' ');
+    const app = this.cfg.theater.app_id;
+    if (app) out = out.replace(new RegExp(`https://discord\\.com/activities/${app}\\?custom_id=[a-f0-9]{32}(?![a-z0-9])`, 'g'), ' ');
+    return out;
+  }
+
   private checkOutboundPrivacy(
     inbound: { is_dm: boolean; guild_id: string | null; trust_scope?: 'owner' | 'friend' | 'public' },
     content: string,
   ) {
     const { options } = this.privacyScanOptions(inbound.is_dm ? 'dm' : 'guild_channel', inbound.guild_id, inbound.trust_scope);
-    // Our own link is digits + hex by design and can look like a card number to the scanner.
-    const link = this.theater.link();
-    const search = scanPrivacy(link ? content.replaceAll(link, '') : content, options);
+    const search = scanPrivacy(this.withoutOwnLinks(content), options);
     return search.blocked ? { block: true as const, category: search.category } : { block: false as const };
   }
 

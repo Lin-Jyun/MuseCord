@@ -147,8 +147,8 @@ windowsHide: true
 | `music.volume` | `{volume:number}`（有限數字，四捨五入並 clamp 0–100） | `{ok:true, message, state}` |
 | `music.remove` | `{index:number}`（整數；**0-based，對應 `state.queue[i].index`，只移除待播佇列，不含正在播放的曲目**） | `{ok:true, message, state, removed:{title, requested_by}\|null, removed_index:number\|null}` |
 | `music.clear` | 無 | `{ok:true, message, state, removed_count:number}` |
-| `theater.now` | 無 | `{track:null}` 或 `{track:{id,title,duration_seconds,thumbnail_url,has_video}, position_ms, paused}`；`position_ms` 為實際送出的音訊位置 |
-| `theater.source` | `{track_id}` | `{url, user_agent}`；只給目前曲目，簽章網址不進 `MusicState` 與日誌 |
+| `theater.now` | 無 | `{track:null}` 或 `{track:{id,title,duration_seconds,thumbnail_url,formats}, position_ms, paused}`；`position_ms` 為實際送出的音訊位置 |
+| `theater.source` | `{track_id, format:"mp4"\|"webm"}` | `{url, user_agent}`；只給目前曲目，簽章網址不進 `MusicState` 與日誌 |
 | `ping` | 無 | `{ok:true, pong:true}` |
 
 `configure` 欄位驗證：`config` 非物件、`bot_token` 非字串、`bot_user_id` 非字串/null、工具路徑非字串/null → `INVALID_PARAMS`，且**整次呼叫原子性不生效**。

@@ -392,12 +392,18 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 var MAX_VIDEO_EDGE = 480;
-function pickVideoSource(formats) {
+function pickVideoSources(formats) {
+  const mp4 = pickVideoSource(formats, "mp4");
+  const webm = pickVideoSource(formats, "webm");
+  return mp4 || webm ? { mp4, webm } : null;
+}
+function pickVideoSource(formats, format) {
   if (!Array.isArray(formats)) return null;
+  const codec = format === "mp4" ? /^avc1/ : /^vp0?9(\.0|$)/;
   let best = null;
   for (const f of formats) {
-    if (!isObject(f) || f.ext !== "mp4" || f.protocol !== "https") continue;
-    if (typeof f.vcodec !== "string" || !f.vcodec.startsWith("avc1")) continue;
+    if (!isObject(f) || f.ext !== format || f.protocol !== "https") continue;
+    if (typeof f.vcodec !== "string" || !codec.test(f.vcodec)) continue;
     if (typeof f.width !== "number" || typeof f.height !== "number" || typeof f.url !== "string" || f.url.length > 8192) continue;
     const edge = Math.min(f.width, f.height);
     if (!(edge > 0 && edge <= MAX_VIDEO_EDGE)) continue;
@@ -501,7 +507,7 @@ function extractTrackFromInfo(root, options = {}) {
       }
     }
   }
-  return { title, duration_seconds: duration, thumbnail_url: thumbnail, audio_url: audioUrl, video: pickVideoSource(record.formats) };
+  return { title, duration_seconds: duration, thumbnail_url: thumbnail, audio_url: audioUrl, video: pickVideoSources(record.formats) };
 }
 function resolvedErrorFromStderr(stderr) {
   const detail = sanitizeToolError(stderr.replace(/\r?\n/g, "\n"));
@@ -800,7 +806,7 @@ var MusicEngine = class {
     const t = this.current;
     if (!t) return { track: null };
     return {
-      track: { id: t.id, title: t.title, duration_seconds: t.duration_seconds, thumbnail_url: t.thumbnail_url, has_video: t.video !== null },
+      track: { id: t.id, title: t.title, duration_seconds: t.duration_seconds, thumbnail_url: t.thumbnail_url, formats: ["mp4", "webm"].filter((f) => t.video?.[f]) },
       position_ms: Math.round(t.handle?.positionMs?.() ?? this.positionSeconds(t) * 1e3),
       // Before the first audio packet the picture has to wait as well.
       paused: this.status !== "playing"
@@ -808,10 +814,11 @@ var MusicEngine = class {
   }
   /** Signed video URL of the current track, for the daemon only (never part of MusicState or logs). */
   theaterSource(raw) {
-    const id = asRecord(raw)?.track_id;
+    const p = asRecord(raw);
     const t = this.current;
-    if (!t || t.id !== id || !t.video) throw new EngineError("NO_ACTIVE_TRACK", "\u76EE\u524D\u6C92\u6709\u53EF\u986F\u793A\u7684\u5F71\u7247\u3002");
-    return { ...t.video };
+    const source = p?.format === "mp4" || p?.format === "webm" ? t?.video?.[p.format] : null;
+    if (!t || t.id !== p?.track_id || !source) throw new EngineError("NO_ACTIVE_TRACK", "\u76EE\u524D\u6C92\u6709\u53EF\u986F\u793A\u7684\u5F71\u7247\u3002");
+    return { ...source };
   }
   /* ---------------------------- state ------------------------------ */
   getState() {

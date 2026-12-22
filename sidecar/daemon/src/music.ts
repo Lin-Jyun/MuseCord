@@ -6,7 +6,7 @@ import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:ch
 import type { Config } from './config.ts';
 import type { Logger } from './logger.ts';
 import type { TrustScope } from './filter.ts';
-import type { TheaterNow } from './theater.ts';
+import type { TheaterNow, VideoFormat } from './theater.ts';
 import { parseStrictVolume, validateMusicPlayQuery } from './music-commands.ts';
 
 export type MusicEngineStatus = 'idle' | 'resolving' | 'connecting_voice' | 'buffering' | 'playing' | 'paused' | 'ended' | 'error' | 'deps_missing' | 'disabled';
@@ -907,8 +907,8 @@ export class MusicManager {
     return r?.track ? (r as TheaterNow) : null;
   }
 
-  async theaterSource(trackId: string): Promise<{ url: string; user_agent: string | null }> {
-    return this.request('theater.source', { track_id: trackId }, 3000);
+  async theaterSource(trackId: string, format: VideoFormat): Promise<{ url: string; user_agent: string | null }> {
+    return this.request('theater.source', { track_id: trackId, format }, 3000);
   }
 
   voiceEvent(event: 'voice.state' | 'voice.server', data: unknown): void {

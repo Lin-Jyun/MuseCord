@@ -1,9 +1,11 @@
 // Activity page: a muted video that follows the bot's audio position.
 import { DiscordSDK } from '@discord/embedded-app-sdk';
 
+type Format = 'mp4' | 'webm';
+
 interface State {
   online: boolean;
-  track: { id: string; title: string; duration: number | null; video: boolean; thumb: boolean } | null;
+  track: { id: string; title: string; duration: number | null; formats: Format[]; thumb: boolean } | null;
   position_ms: number;
   paused: boolean;
   queue: Array<{ title: string; duration: number | null }>;
@@ -16,7 +18,12 @@ const appId = /^(\d+)\.discordsays\.com$/.exec(location.hostname)?.[1];
 let key = params.get('custom_id');
 let state: State | null = null;
 let receivedAt = 0;
-let failedTrack: string | null = null;
+/** Discord's desktop app claims H.264 support but may fail to decode it, so VP9 goes first there. */
+const desktop = /discord\//i.test(navigator.userAgent);
+const preferred: Format[] = desktop ? ['webm', 'mp4'] : ['mp4', 'webm'];
+/** Playback of the current track. `shown` turns true once a frame is ready; the cover stays up until then. */
+let play = { track: '', shown: false, unsupported: new Set<Format>(), retries: 0, waiting: false };
+let socket: WebSocket | null = null;
 let retry = 0;
 
 const position = () => (state ? (state.position_ms + (state.paused ? 0 : performance.now() - receivedAt)) / 1000 : 0);
@@ -43,10 +50,13 @@ function setSrc(el: HTMLImageElement | HTMLVideoElement, src: string | null): vo
 function render(): void {
   const t = state?.track ?? null;
   document.body.classList.toggle('paused', !!state?.paused);
-  const showVideo = !!t?.video && failedTrack !== t.id;
-  setSrc(video, showVideo ? `/video/${t!.id}` : null);
-  video.hidden = !showVideo;
-  const cover = t?.thumb && !showVideo ? `/thumb/${t.id}` : null;
+  if (t && play.track !== t.id) play = { track: t.id, shown: false, unsupported: new Set(), retries: 0, waiting: false };
+  const format = t && preferred.find((f) => t.formats.includes(f) && !play.unsupported.has(f));
+  if (!format) play.shown = false;
+  // The retry number keeps a bad cached range from being used again.
+  if (!play.waiting) setSrc(video, format ? `/video/${t!.id}.${format}${play.retries ? `?retry=${play.retries}` : ''}` : null);
+  video.classList.toggle('loading', !play.shown);
+  const cover = t?.thumb && !play.shown ? `/thumb/${t.id}` : null;
   for (const id of ['cover', 'cover-bg']) {
     setSrc($<HTMLImageElement>(id), cover);
     $(id).hidden = !cover;
@@ -68,7 +78,7 @@ function follow(): void {
   const dur = t.duration ?? 0;
   $('time').textContent = dur ? `${clock(Math.min(target, dur))} / ${clock(dur)}` : clock(target);
   $('fill').style.width = dur ? `${Math.min(100, (target / dur) * 100)}%` : '0';
-  if (video.hidden || video.readyState < 1) return;
+  if (!video.getAttribute('src') || video.readyState < 1) return;
   if (state!.paused) {
     if (!video.paused) video.pause();
     if (!video.seeking && Math.abs(video.currentTime - target) > 0.25) video.currentTime = target;
@@ -88,7 +98,7 @@ function connect(instance: string | null): void {
   const q = new URLSearchParams();
   if (key) q.set('key', key);
   if (instance) q.set('instance', instance);
-  const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws?${q}`);
+  const ws = (socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws?${q}`));
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30_000);
   ws.onmessage = (e) => {
     if (typeof e.data !== 'string' || e.data === 'pong') return;
@@ -115,10 +125,47 @@ function connect(instance: string | null): void {
 }
 
 video.addEventListener('error', () => {
-  if (!state?.track || !video.getAttribute('src')) return;
-  failedTrack = state.track.id;
+  const src = video.getAttribute('src');
+  const id = state?.track?.id;
+  if (!id || !src) return;
+  const e = video.error;
+  const format: Format = src.includes('.webm') ? 'webm' : 'mp4';
+  report(`error ${format} code=${e?.code} "${e?.message}" at=${position().toFixed(1)}`);
+  play.shown = false;
+  if (e?.code === MediaError.MEDIA_ERR_DECODE || /DECODER|DEMUXER/i.test(e?.message ?? '')) {
+    play.unsupported.add(format); // this app cannot play it: go straight to the other one, or keep the cover
+    return render();
+  }
+  // Network trouble: keep the cover and try again, ever more rarely.
+  play.waiting = true;
+  render();
+  const current = play;
+  setTimeout(() => {
+    current.waiting = false;
+    current.retries++;
+    if (play === current) render();
+  }, Math.min(30_000, 1000 * 2 ** play.retries));
+});
+video.addEventListener('playing', () => {
+  if (!play.shown) report(`playing ${video.getAttribute('src')?.includes('.webm') ? 'webm' : 'mp4'} ${video.videoWidth}x${video.videoHeight}`);
+  play.shown = true;
   render();
 });
+
+// Joining while the song is paused: 'playing' never comes, but the first frame is enough.
+video.addEventListener('loadeddata', () => {
+  if (!state?.paused) return;
+  play.shown = true;
+  render();
+});
+
+/** Playback diagnostics only; visible to the Worker's owner through `wrangler tail`. */
+let reports = 0;
+function report(text: string): void {
+  if (reports++ < 20 && socket?.readyState === 1) {
+    socket.send(JSON.stringify({ t: 'log', text: `${text} | h264=${video.canPlayType('video/mp4; codecs="avc1.4d401e"')} vp9=${video.canPlayType('video/webm; codecs="vp9"')} ${/discord\/[\d.]+/i.exec(navigator.userAgent)?.[0] ?? 'browser'}` }));
+  }
+}
 for (const id of ['cover', 'cover-bg']) $(id).addEventListener('error', () => ($(id).hidden = true));
 
 let idle: ReturnType<typeof setTimeout>;

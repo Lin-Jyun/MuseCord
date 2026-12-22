@@ -32,7 +32,7 @@ Discord 不允許 Bot 帳號開直播，也不允許一般 app 內嵌 YouTube �
 | :--- | :--- | :--- |
 | `GET /daemon`（WebSocket） | MuseCord | 需要 `Authorization: Bearer THEATER_TOKEN`；只在音樂進入語音頻道時由電腦主動連出 |
 | `GET /ws`（WebSocket） | 觀眾 | 歌名、進度、待播清單 |
-| `GET /video/<曲目>` | 觀眾 | 只接受 Range，每次最多 1 MiB；Worker 記憶體暫存 32 MiB，不落地保存 |
+| `GET /video/<曲目>.mp4`、`.webm` | 觀眾 | H.264 與 VP9（Discord 桌面版可能無法解碼 H.264）；只接受 Range，每次最多 1 MiB；Worker 記憶體暫存 32 MiB，不落地保存 |
 | `GET /thumb/<曲目>` | 觀眾 | 封面，只會向 `i*.ytimg.com` 取得 |
 
 - **誰看得到**：連結帶有隨機鑰匙，每個語音頻道不同，MuseCord 重新啟動後更換。用連結開啟的 Activity，同一場的其他人可直接加入。

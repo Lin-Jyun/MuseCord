@@ -1435,3 +1435,22 @@ test('theater: play replies carry the Activity link even when the app id looks l
     await d.close();
   }
 });
+
+test('privacy: links MuseCord adds itself are not mistaken for card numbers; real numbers around them still are', async () => {
+  const ID = '1234567890123456785'; // Luhn-valid
+  const d = await createMusicDaemon({ configPatch: { theater: { enabled: false, url: null, app_id: ID } } });
+  try {
+    const daemon = d.daemon as any;
+    daemon.botUser = { id: ID, username: 'muse' };
+    const blocked = (text: string) => daemon.checkOutboundPrivacy({ is_dm: false, guild_id: GUILD_ID, trust_scope: 'owner' }, text).block;
+    const invite = `https://discord.com/oauth2/authorize?client_id=${ID}&permissions=3214336&integration_type=0&scope=bot`;
+    const activity = `https://discord.com/activities/${ID}?custom_id=${'a1'.repeat(16)}`;
+    assert.equal(blocked(`⚠️ 無法連線語音頻道\n邀請連結：${invite}`), false);
+    assert.equal(blocked(`開始播放\n🎬 一起看畫面：${activity}`), false);
+    assert.equal(blocked(`${invite} 4111 1111 1111 1111`), true);
+    assert.equal(blocked(`${activity}\n4111111111111111`), true);
+    assert.equal(blocked(`https://evil.example/?client_id=${ID}`), true);
+  } finally {
+    await d.close();
+  }
+});

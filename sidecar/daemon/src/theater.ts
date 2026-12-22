@@ -4,8 +4,10 @@ import type { SocketLike } from './gateway.ts';
 import type { Logger } from './logger.ts';
 import type { MusicState } from './music.ts';
 
+export type VideoFormat = 'mp4' | 'webm';
+
 export interface TheaterNow {
-  track: { id: string; title: string; duration_seconds: number | null; thumbnail_url: string | null; has_video: boolean };
+  track: { id: string; title: string; duration_seconds: number | null; thumbnail_url: string | null; formats: VideoFormat[] };
   position_ms: number;
   paused: boolean;
 }
@@ -22,7 +24,7 @@ export interface TheaterDeps {
   getConfig: () => TheaterConfig;
   getToken: () => string | null;
   now: () => Promise<TheaterNow | null>;
-  source: (trackId: string) => Promise<{ url: string; user_agent: string | null }>;
+  source: (trackId: string, format: VideoFormat) => Promise<{ url: string; user_agent: string | null }>;
   onChange: () => void;
   fetchImpl?: typeof fetch;
   createSocket?: (url: string, token: string) => SocketLike;
@@ -30,6 +32,12 @@ export interface TheaterDeps {
   tickMs?: number;
   idleCloseMs?: number;
   retryMs?: number;
+}
+
+interface Source {
+  url: string;
+  user_agent: string | null;
+  ok: boolean;
 }
 
 type BinarySocket = SocketLike & { binaryType?: string; send(data: string | Uint8Array): void };
@@ -59,7 +67,8 @@ export class TheaterClient {
   private sent: { sig: string; position: number; at: number; paused: boolean } | null = null;
   private pushing = false;
   private pushAgain = false;
-  private src: { id: string; url: string; user_agent: string | null; ok: boolean } | null = null;
+  /** Sources of the current track, looked up on first use. */
+  private src: { track: string; formats: Map<VideoFormat, Source> } = { track: '', formats: new Map() };
   private readonly broken = new Set<string>();
   private active = 0;
   private tick: ReturnType<typeof setInterval> | null = null;
@@ -231,7 +240,7 @@ export class TheaterClient {
         const t = now?.track;
         const state = {
           track: t
-            ? { id: t.id, title: t.title, duration: t.duration_seconds, video: t.has_video && !this.broken.has(t.id), thumb: t.thumbnail_url }
+            ? { id: t.id, title: t.title, duration: t.duration_seconds, formats: t.formats.filter((f) => !this.broken.has(`${t.id}.${f}`)), thumb: t.thumbnail_url }
             : null,
           paused: now?.paused ?? false,
           // Titles only: who asked for a song is nobody else's business.
@@ -256,16 +265,16 @@ export class TheaterClient {
   }
 
   private async serve(ws: BinarySocket, m: any): Promise<void> {
-    const { id, track, start, end } = m;
+    const { id, track, format, start, end } = m;
     if (!Number.isInteger(id) || id < 0 || id > 0xffffffff) return;
     const reply = (msg: unknown) => {
       if (this.ws === ws) ws.send(JSON.stringify(msg));
     };
-    const valid = typeof track === 'string' && Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end >= start && end - start < MAX_BLOCK;
+    const valid = typeof track === 'string' && (format === 'mp4' || format === 'webm') && Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end >= start && end - start < MAX_BLOCK;
     if (!valid || this.active >= MAX_ACTIVE) return reply({ t: 'err', id });
     this.active++;
     try {
-      const { bytes, total } = await this.download(track, start, end);
+      const { bytes, total } = await this.download(track, format, start, end);
       for (let off = 0; off < bytes.length; off += FRAME) {
         if (this.ws !== ws) return;
         const part = bytes.subarray(off, off + FRAME);
@@ -285,10 +294,12 @@ export class TheaterClient {
     }
   }
 
-  private async download(track: string, start: number, end: number): Promise<{ bytes: Uint8Array; total: number }> {
-    if (this.broken.has(track)) throw new Error('video unavailable');
-    if (this.src?.id !== track) this.src = { id: track, ...(await this.d.source(track)), ok: false };
-    const src = this.src;
+  private async download(track: string, format: VideoFormat, start: number, end: number): Promise<{ bytes: Uint8Array; total: number }> {
+    if (this.broken.has(`${track}.${format}`)) throw new Error('video unavailable');
+    if (this.src.track !== track) this.src = { track, formats: new Map() };
+    const sources = this.src.formats;
+    let src = sources.get(format);
+    if (!src) sources.set(format, (src = { ...(await this.d.source(track, format)), ok: false }));
     for (let attempt = 1; ; attempt++) {
       const res = await this.get(src.url, { range: `bytes=${start}-${end}`, ...(src.user_agent ? { 'user-agent': src.user_agent } : {}) });
       const total = Number(/^bytes \d+-\d+\/(\d+)$/.exec(res.headers.get('content-range') ?? '')?.[1]);
@@ -302,12 +313,12 @@ export class TheaterClient {
       if (res.status !== 403) throw new Error(`HTTP ${res.status}`);
       if (src.ok || attempt >= WARMUP_TRIES) {
         // Expired or refused for good: viewers fall back to the cover.
-        this.broken.add(track);
+        this.broken.add(`${track}.${format}`);
         void this.push();
         throw new Error('HTTP 403');
       }
       await new Promise((r) => setTimeout(r, this.d.retryMs ?? 1000));
-      if (this.src !== src) throw new Error('track changed');
+      if (this.src.formats !== sources) throw new Error('track changed');
     }
   }
 
