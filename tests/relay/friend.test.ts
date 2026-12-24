@@ -22,7 +22,16 @@ function setup() {
   const sql = memSql();
   const hub = new Hub(sql, () => t);
   return {
-    hub, sql, tick: (ms: number) => (t += ms),
+    hub, sql,
+    /** Time passes with the Owner's watcher polling as usual (once it has shown up at all). */
+    tick: (ms: number) => {
+      for (let left = ms; left > 0; left -= 30_000) {
+        t += Math.min(left, 30_000);
+        if (hub.health().muse_last_seen_at) hub.museAdminClaim({});
+      }
+    },
+    /** Time passes while the Owner's Muse is asleep. */
+    sleep: (ms: number) => (t += ms),
     items: (type?: string) => hub.daemonOutbox(50).items.filter((i) => !type || i.type === type),
     friend: (b: unknown = {}) => hub.friendClaim(b).messages as any[],
     muse: (b: unknown = {}) => hub.museClaim(b).messages as any[],
@@ -327,4 +336,36 @@ test('router friend wake: the path comes from /friend/health, needs no token, an
   assert.equal((await get(wake_path, { ...env, FRIEND_TOKEN: 'x'.repeat(64) })).status, 401);
   assert.equal((await get(wake_path, { DAEMON_TOKEN: D, MUSE_TOKEN: M })).status, 401);
   assert.equal((await get(wake_path, env, 'POST')).status, 404);
+});
+
+test('friend: the Owner’s Muse stopped polling for over a minute → no point in waiting', () => {
+  const s = setup();
+  s.muse();
+  s.sleep(MIN - 1);
+  s.hub.daemonInbox({ messages: [msg(ID)] });
+  assert.equal(s.hub.friendWake().signal, null, 'quiet for less than a minute: could still be there');
+  s.sleep(2);
+  assert.ok(s.hub.friendWake().signal);
+  assert.equal(s.friend().length, 1);
+  s.hub.friendReply({ source_message_id: ID, content: '代答' });
+  assert.equal(s.items('reply').length, 1);
+});
+
+test('friend: silence while the Owner’s Muse holds the message is work, not absence', () => {
+  const s = setup();
+  s.hub.daemonInbox({ messages: [msg(ID)] });
+  s.muse({ lease_seconds: 120 });
+  s.sleep(119_000);
+  assert.equal(s.friend().length, 0);
+  s.sleep(2_000);
+  assert.equal(s.friend().length, 1, 'lease lapsed and still nobody there');
+});
+
+test('friend: a Muse that was never connected is not "offline"; the normal wait applies', () => {
+  const s = setup();
+  s.hub.daemonInbox({ messages: [msg(ID)] });
+  s.sleep(2 * MIN);
+  assert.equal(s.friend().length, 0);
+  s.sleep(MIN);
+  assert.equal(s.friend().length, 1);
 });

@@ -20,7 +20,16 @@ function setup(friendOnline = true) {
   const hub = new Hub(sql, () => t);
   if (friendOnline) hub.friendWake();
   return {
-    hub, sql, tick: (ms: number) => (t += ms),
+    hub, sql,
+    /** Time passes with the Owner's watcher polling as usual (once it has shown up at all). */
+    tick: (ms: number) => {
+      for (let left = ms; left > 0; left -= 30_000) {
+        t += Math.min(left, 30_000);
+        if (hub.health().muse_last_seen_at) hub.museAdminClaim({});
+      }
+    },
+    /** Time passes while the Owner's Muse is asleep. */
+    sleep: (ms: number) => (t += ms),
     items: (type?: string) => hub.daemonOutbox(50).items.filter((i) => !type || i.type === type),
     friend: (b: unknown = {}) => hub.friendClaim(b).messages as any[],
     muse: (b: unknown = {}) => hub.museClaim(b).messages as any[],
@@ -176,4 +185,29 @@ test('collab: a v0.4.0 fallback table is migrated in place and its waiting messa
   hub.friendReply({ source_message_id: ID, content: 'ok' });
   assert.equal(hub.daemonOutbox(5).items.at(-1)?.via, 'friend');
   assert.ok((hub.health().features as string[]).includes('friend_collab'));
+});
+
+test('collab: the Owner’s Muse is asleep → the friend’s answer is posted right away instead of after the wait', () => {
+  const s = setup();
+  s.muse();
+  s.sleep(2 * MIN);
+  s.hub.friendWake();
+  s.hub.daemonInbox({ messages: [msg(ID)] });
+  s.friend();
+  s.sleep(26_000);
+  s.hub.friendReply({ source_message_id: ID, content: '朋友的答案' });
+  assert.deepEqual(s.items('reply').map((i) => [i.content, i.via]), [['朋友的答案', 'friend']]);
+  assert.equal(s.muse().length, 0);
+});
+
+test('collab: falling asleep while merging → posted once the lease lapses', () => {
+  const s = setup();
+  s.hub.daemonInbox({ messages: [msg(ID)] });
+  s.friend();
+  s.hub.friendReply({ source_message_id: ID, content: '朋友的答案' });
+  s.muse({ lease_seconds: 100 });
+  s.sleep(99_000);
+  assert.equal(s.items('reply').length, 0);
+  s.sleep(2_000);
+  assert.equal(s.items('reply').length, 1);
 });

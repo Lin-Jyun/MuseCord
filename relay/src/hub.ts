@@ -49,6 +49,8 @@ export const LIMITS = {
   collabWindowMs: 300_000,
   /** The friend's hook polls every 15 s; silent for this long means offline. */
   friendOnlineMs: 120_000,
+  /** The Owner's watcher polls every 5 s; silent for this long means asleep, so nobody waits for it. */
+  museOnlineMs: 60_000,
   friendDailyMax: 100,
 };
 
@@ -267,6 +269,9 @@ function mergeRequest(m: Record<string, unknown>, id: string, answer: string): R
   };
 }
 
+/** SQL on `fallback` rows: the Owner's Muse is not in the middle of answering this one. Binds: now. */
+const NOT_LEASED = `source_message_id NOT IN (SELECT source_message_id FROM inbox WHERE status = 'claimed' AND claim_until >= ?)`;
+
 export class HubError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -409,6 +414,15 @@ export class Hub {
     );
   }
 
+  /**
+   * The Owner's Muse was here before but has stopped polling. Its cloud VM can sleep for minutes, and
+   * waiting out the full delay then helps nobody. (Never seen at all = unknown, so the delay applies.)
+   */
+  private museAsleep(t: number): boolean {
+    const seen = this.rows(`SELECT v FROM meta WHERE k = 'muse_last_seen'`)[0]?.v;
+    return seen !== undefined && t - Number(seen) > LIMITS.museOnlineMs;
+  }
+
   /** Polling recently, and allowed to take at least one more message today. */
   private friendReachable(dailyLimit: number): boolean {
     const t = this.now();
@@ -481,7 +495,11 @@ export class Hub {
 
   /** The friend's Muse never answered within its window, or never came for a message the Owner's Muse gave up on. */
   private expireFriend(t: number): void {
-    for (const r of this.rows(`SELECT source_message_id FROM fallback WHERE status = 'answered' AND available_at < ?`, t)) {
+    const unmerged = this.rows(
+      `SELECT source_message_id FROM fallback WHERE status = 'answered' AND (available_at < ? OR (? AND ${NOT_LEASED}))`,
+      t, this.museAsleep(t) ? 1 : 0, t,
+    );
+    for (const r of unmerged) {
       this.postUnmerged(String(r.source_message_id));
     }
     const late = this.rows(
@@ -526,9 +544,9 @@ export class Hub {
   private friendReady(t: number, max: number): Record<string, unknown>[] {
     const rows = this.rows(
       `SELECT source_message_id, payload, daily_limit, offered_at, claim_until FROM fallback
-       WHERE (status = 'waiting' AND available_at <= ?) OR (status = 'claimed' AND claim_until < ?)
+       WHERE (status = 'waiting' AND (available_at <= ? OR (? AND ${NOT_LEASED}))) OR (status = 'claimed' AND claim_until < ?)
        ORDER BY offered_at IS NULL, created_at LIMIT ?`,
-      t, t, max,
+      t, this.museAsleep(t) ? 1 : 0, t, t, max,
     );
     let used = Number(this.rows(`SELECT COUNT(*) AS n FROM fallback WHERE offered_at > ?`, t - 86_400_000)[0].n);
     return rows.filter((r) => r.offered_at != null || used++ < Number(r.daily_limit));
