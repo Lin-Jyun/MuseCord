@@ -6,7 +6,7 @@ import type { TrustScope } from './filter.ts';
 import type { Logger } from './logger.ts';
 import { sanitizeProgressLabel, type PrivacyScanOptions } from './privacy.ts';
 
-export type TaskStage = 'queued' | 'relayed' | 'claimed' | 'thinking' | 'searching' | 'drafting' | 'sending';
+export type TaskStage = 'queued' | 'relayed' | 'claimed' | 'thinking' | 'searching' | 'drafting' | 'handover' | 'sending';
 
 export interface ActiveTask {
   source_message_id: string;
@@ -188,7 +188,7 @@ export class ProgressManager {
     const who = this.personaTag(task);
     const slow = seconds >= c.progress.slow_threshold_seconds;
     let text: string;
-    if (slow && task.stage !== 'queued' && task.stage !== 'relayed') {
+    if (slow && task.stage !== 'queued' && task.stage !== 'relayed' && task.stage !== 'handover') {
       text = `⏳ Muse（${who}）處理較久，仍在等待中…（${seconds} 秒）`;
     } else {
       switch (task.stage) {
@@ -209,6 +209,9 @@ export class ProgressManager {
           break;
         case 'drafting':
           text = `✍️ Muse（${who}）正在整理回覆…（${seconds} 秒）`;
+          break;
+        case 'handover':
+          text = `🤝 Muse 還沒回覆，已交給${c.relay.fallback.friend_name}的 Muse…（${seconds} 秒）`;
           break;
         case 'sending':
           text = `📤 正在送出回覆…（${seconds} 秒）`;

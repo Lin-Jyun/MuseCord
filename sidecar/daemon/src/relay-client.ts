@@ -15,6 +15,8 @@ export interface OutboxItem {
   ok?: boolean;
   detail?: string;
   data?: unknown;
+  /** 'friend' when a friend's Muse answered instead of the Owner's. */
+  via?: string;
 }
 
 export interface RelayClientOptions {
@@ -32,7 +34,10 @@ export interface RelayClientOptions {
     content: string,
     toolCalls?: Array<{ name: string; args: Record<string, unknown> }>,
     memoryProposals?: Array<{ content: string; scope_hint?: string }>,
+    via?: 'friend',
   ) => Promise<void>;
+  /** Watch the Worker for handover support while the feature is on. */
+  friendEnabled?: () => boolean;
   onTyping: (sourceId: string) => Promise<void>;
   onPushed?: (sourceIds: string[]) => void;
   onProgress?: (sourceId: string, stage: string, label: string | null) => void;
@@ -50,9 +55,18 @@ export interface RelayStatus {
   detail: string | null;
   last_poll_at: string | null;
   pending_inbox: number;
+  /** Handover to a friend's Muse; null = not known yet. */
+  friend: FriendStatus;
+}
+
+export interface FriendStatus {
+  supported: boolean | null;
+  token_set: boolean | null;
+  last_seen_at: string | null;
 }
 
 const PUSH_BATCH = 20;
+const FRIEND_CHECK_MS = 60_000;
 /** Matches the Worker's per-message limit (relay/src/hub.ts LIMITS.payloadBytes). */
 export const RELAY_PAYLOAD_LIMIT = 32_768;
 
@@ -69,6 +83,8 @@ export class RelayClient {
   private ticking = false;
   private kickRequested = false;
   private state: { ok: boolean | null; detail: string | null; last_poll_at: string | null } = { ok: null, detail: null, last_poll_at: null };
+  private friend: FriendStatus = { supported: null, token_set: null, last_seen_at: null };
+  private friendCheckedAt = 0;
 
   constructor(o: RelayClientOptions) {
     this.o = o;
@@ -80,7 +96,36 @@ export class RelayClient {
   }
 
   status(): RelayStatus {
-    return { configured: this.configured, ...this.state, pending_inbox: this.o.store.relayPendingCount() };
+    return { configured: this.configured, ...this.state, pending_inbox: this.o.store.relayPendingCount(), friend: { ...this.friend } };
+  }
+
+  /** False only when the Worker is known to be too old. */
+  get friendSupported(): boolean {
+    return this.friend.supported !== false;
+  }
+
+  /** Settings or Worker may have changed: look again on the next tick. */
+  recheckFriend(): void {
+    this.friendCheckedAt = 0;
+  }
+
+  private readFriend(health: any): void {
+    const next: FriendStatus = {
+      supported: Array.isArray(health?.features) && health.features.includes('friend_fallback'),
+      token_set: typeof health?.friend_token_set === 'boolean' ? health.friend_token_set : null,
+      last_seen_at: typeof health?.friend_last_seen_at === 'string' ? health.friend_last_seen_at : null,
+    };
+    const changed = JSON.stringify(next) !== JSON.stringify(this.friend);
+    this.friend = next;
+    if (changed) this.o.onStatus();
+  }
+
+  private async checkFriend(): Promise<void> {
+    if (!this.o.friendEnabled?.() || Date.now() - this.friendCheckedAt < FRIEND_CHECK_MS) return;
+    this.friendCheckedAt = Date.now();
+    try {
+      this.readFriend((await this.call('GET', 'daemon/health')).json);
+    } catch { /* push and pull already report connection problems */ }
   }
 
   start(): void {
@@ -162,6 +207,7 @@ export class RelayClient {
     } catch (err) {
       failure ??= describe(err);
     }
+    await this.checkFriend();
     try {
       if (failure) {
         this.setState(false, failure);
@@ -240,6 +286,7 @@ export class RelayClient {
             item.content,
             Array.isArray(item.tool_calls) ? item.tool_calls : undefined,
             Array.isArray(item.memory_proposals) ? item.memory_proposals : undefined,
+            item.via === 'friend' ? 'friend' : undefined,
           );
           done.push(item.id);
         } else {
@@ -258,6 +305,7 @@ export class RelayClient {
     const started = Date.now();
     try {
       const { json } = await this.call('GET', 'daemon/health');
+      this.readFriend(json);
       const detail = `中繼正常：Muse 待處理 ${Number(json?.inbox_pending ?? 0)} 則，Muse 最近一次領取：${json?.muse_last_seen_at ?? '尚未'}`;
       this.setState(true, detail);
       return { ok: true, detail, latency_ms: Date.now() - started };

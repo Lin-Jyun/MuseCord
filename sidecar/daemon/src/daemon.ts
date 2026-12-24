@@ -215,7 +215,13 @@ export class Daemon {
         void this.replies.reply(id, '⚠️ 這則訊息太長（加上人設後超過中繼上限），Muse 沒有收到。請縮短後再試一次。').catch(() => undefined);
       },
       getIntervalMs: () => this.cfg.relay.poll_interval_ms,
-      onReply: async (id, content, toolCalls, memoryProposals) => {
+      friendEnabled: () => this.cfg.relay.fallback.enabled,
+      onReply: async (id, content, toolCalls, memoryProposals, via) => {
+        if (via === 'friend') {
+          // Someone else's Muse: text only, clearly labelled, and through the same privacy gate.
+          await this.deliverMuseResult(id, `（由${this.cfg.relay.fallback.friend_name}的 Muse 代答）\n${content}`);
+          return;
+        }
         const inbound = o.store.getInbound(id);
         if (inbound && memoryProposals?.length) {
           const policy = this.memory.buildPolicy({
@@ -241,7 +247,8 @@ export class Daemon {
         if (!this.progress.hasTask(id)) return;
         if (stage === 'claimed' || stage === 'thinking' || stage === 'searching' || stage === 'drafting') {
           this.progress.setStage(id, stage, label);
-        }
+        } else if (stage === 'handover') this.progress.setStage(id, 'handover');
+        else if (stage === 'handback') this.progress.setStage(id, 'relayed');
       },
       onAck: async (id) => {
         await this.progress.ack(id);
@@ -570,7 +577,10 @@ export class Daemon {
       this.museHealth = { ok: null, detail: null };
       void this.museHealthCheck();
     }
-    if (JSON.stringify(before.relay) !== JSON.stringify(next.relay) || before.muse.kind !== next.muse.kind) this.relay.kick();
+    if (JSON.stringify(before.relay) !== JSON.stringify(next.relay) || before.muse.kind !== next.muse.kind) {
+      this.relay.recheckFriend();
+      this.relay.kick();
+    }
     if (this.secrets) this.music.sync();
     if (JSON.stringify(before.theater) !== JSON.stringify(next.theater)) this.theater.reconfigure();
     if (this.secrets && before.api.port !== next.api.port) {
@@ -1059,6 +1069,7 @@ export class Daemon {
       visibility,
       privacyContext,
       memoryPolicy,
+      ...this.fallbackFor(decision, msg),
     };
     this.progress.start({
       sourceId: msg.id,
@@ -1075,6 +1086,15 @@ export class Daemon {
       return;
     }
     this.enqueue(() => this.handleInbound(input));
+  }
+
+  /** Only the Owner's own text messages may go to a friend's Muse; DMs only when explicitly allowed. */
+  private fallbackFor(d: { trustScope: string; isDM: boolean }, msg: DiscordMessage): Pick<MuseInboundMessage, 'fallback'> {
+    const c = this.cfg;
+    const f = c.relay.fallback;
+    if (c.muse.kind !== 'relay' || !f.enabled || !this.relay.friendSupported) return {};
+    if (d.trustScope !== 'owner' || (d.isDM && !f.allow_dm) || msg.attachments?.length) return {};
+    return { fallback: { wait_seconds: f.wait_seconds, daily_limit: f.daily_limit } };
   }
 
   /**

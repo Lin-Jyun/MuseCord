@@ -30,6 +30,8 @@ export interface MuseInboundMessage {
     writeMode: MemoryWritePolicy;
     injectEntries: Array<{ id: string; scope: MemoryScope; content: string }>;
   };
+  /** Relay only: a friend's Muse may answer this one. The Worker keeps it to itself. */
+  fallback?: { wait_seconds: number; daily_limit: number };
 }
 
 export type MusicToolName = 'music.play' | 'music.pause' | 'music.resume' | 'music.skip' | 'music.stop' | 'music.volume';

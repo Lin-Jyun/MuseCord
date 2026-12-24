@@ -72,6 +72,15 @@ export interface MuseConfig {
   max_retries: number;
 }
 
+/** Let a friend's Muse answer the Owner's messages when the Owner's own Muse stays silent. */
+export interface FallbackConfig {
+  enabled: boolean;
+  friend_name: string;
+  allow_dm: boolean;
+  wait_seconds: number;
+  daily_limit: number;
+}
+
 export interface Config {
   version: 1;
   allowed_guild_id: string | null;
@@ -83,7 +92,7 @@ export interface Config {
   personas: Persona[];
   active_persona_id: string | null;
   announce_on_switch: boolean;
-  relay: { url: string | null; poll_interval_ms: number };
+  relay: { url: string | null; poll_interval_ms: number; fallback: FallbackConfig };
   access: AccessConfig;
   privacy: PrivacyConfig;
   memory: MemoryConfig;
@@ -112,7 +121,11 @@ export const DEFAULT_CONFIG: Config = {
   personas: BUILTIN_PERSONAS.map((p) => ({ ...p })),
   active_persona_id: null,
   announce_on_switch: true,
-  relay: { url: null, poll_interval_ms: 3000 },
+  relay: {
+    url: null,
+    poll_interval_ms: 3000,
+    fallback: { enabled: false, friend_name: '朋友', allow_dm: false, wait_seconds: 180, daily_limit: 20 },
+  },
   access: {
     friends: { enabled: false, user_ids: [] },
     public_channels: { enabled: false, channel_ids: [] },
@@ -156,6 +169,8 @@ export class ConfigError extends Error {}
 
 const SNOWFLAKE = /^\d{17,20}$/;
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
+/** The name is printed inside a Discord message: no control characters, markdown or mentions. */
+const FRIEND_NAME = /^[^\p{C}*_~`|<>@#[\]()\\]{1,20}$/u;
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /** SSRF guard: only https://, or plain http:// to the local machine. */
@@ -176,6 +191,11 @@ function isInt(n: unknown, min: number, max: number): n is number {
   return typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
 }
 
+function pickTrimmed(src: Record<string, unknown>, key: string): Record<string, unknown> {
+  const v = src[key];
+  return typeof v === 'string' ? { ...src, [key]: v.trim() } : src;
+}
+
 /** Merge a partial update (shallow, with `api` and `muse` merged one level deeper) and validate. */
 export function mergeConfig(base: Config, patch: unknown): Config {
   if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
@@ -190,6 +210,7 @@ export function mergeConfig(base: Config, patch: unknown): Config {
   const api = sub(p.api, 'api');
   const muse = sub(p.muse, 'muse');
   const relay = sub(p.relay, 'relay');
+  const fallback = pickTrimmed(sub(relay.fallback, 'relay.fallback'), 'friend_name');
   const access = sub(p.access, 'access');
   const friends = sub(access.friends, 'access.friends');
   const pub = sub(access.public_channels, 'access.public_channels');
@@ -230,7 +251,7 @@ export function mergeConfig(base: Config, patch: unknown): Config {
     personas: base.personas,
     active_persona_id: 'active_persona_id' in p ? (p.active_persona_id as string | null) : base.active_persona_id,
     announce_on_switch: 'announce_on_switch' in p ? (p.announce_on_switch as boolean) : base.announce_on_switch,
-    relay: pick(base.relay, relay),
+    relay: { ...pick(base.relay, relay), fallback: pick(base.relay.fallback, fallback) },
     access: {
       ...pick(base.access, access),
       friends: pick(base.access.friends, friends),
@@ -306,6 +327,13 @@ export function validateConfig(c: Config): void {
     if (u.protocol !== 'https:' || u.username || u.password) throw new ConfigError('中繼網址必須是 https://（不可夾帶帳密）');
   }
   if (!isInt(c.relay.poll_interval_ms, 1000, 60_000)) throw new ConfigError('中繼輪詢間隔必須介於 1000–60000 毫秒');
+  const fb = c.relay.fallback;
+  if (typeof fb.enabled !== 'boolean' || typeof fb.allow_dm !== 'boolean') throw new ConfigError('代答開關必須是布林值');
+  if (typeof fb.friend_name !== 'string' || !FRIEND_NAME.test(fb.friend_name)) {
+    throw new ConfigError('朋友的名稱必須是 1–20 字，不可包含 * _ ~ ` | < > @ # [ ] ( ) 等符號');
+  }
+  if (!isInt(fb.wait_seconds, 60, 480)) throw new ConfigError('代答等待時間必須介於 60–480 秒');
+  if (!isInt(fb.daily_limit, 1, 100)) throw new ConfigError('每日代答上限必須介於 1–100');
   if (m.kind === 'relay' && !c.relay.url) throw new ConfigError('使用 Muse 中繼模式時必須填寫 Worker 網址');
 
   const a = c.access;
