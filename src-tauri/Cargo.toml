@@ -1,6 +1,6 @@
 [package]
 name = "musecord"
-version = "0.3.6"
+version = "0.4.0"
 description = "MuseCord — Windows 桌面版 Discord × Muse 控制台"
 authors = ["MuseCord"]
 edition = "2021"
