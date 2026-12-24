@@ -75,6 +75,10 @@ npx wrangler secret put MUSE_TOKEN
 - **朋友的 Muse**：`!協作 <問題>`（先請教朋友的 Muse，再由你的 Muse 整合答案）、`!私密 <問題>`（這則不轉給朋友的 Muse）
 - **音樂**：`!play <關鍵字或網址>`（`!p` / `!點歌`）、`!pause`、`!resume`、`!skip`、`!stop`、`!queue`、`!volume <0-100>`
 
+### 感謝
+
+- **柏廷**（[@oihowlks](https://github.com/oihowlks)）：協助測試「朋友的 Muse 代答」，並用自己的 Muse 參與實測。
+
 ### 授權條款
 
 本專案採用 [MIT License](LICENSE) 開源授權。
@@ -145,6 +149,10 @@ See [relay/README.md](relay/README.md) for full endpoint and protocol documentat
 ### Forking Note
 
 If you fork this repository and publish your own builds, update `plugins.updater.endpoints` and `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
+
+### Acknowledgements
+
+- **柏廷** ([@oihowlks](https://github.com/oihowlks)): helped test the friend's Muse backup, live, with their own Muse.
 
 ### License
 
