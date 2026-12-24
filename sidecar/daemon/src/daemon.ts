@@ -12,6 +12,7 @@ import { IpcError } from './ipc.ts';
 import { registerSecret, type Logger } from './logger.ts';
 import { createAdapter, MuseError, type MuseAdapter, type MuseInboundMessage } from './muse-http.ts';
 import { conversationKey, RateLimiter } from './access.ts';
+import { parseFriendCommand, type FriendCommand } from './friend-commands.ts';
 import { announcement, builtinById, findPersona, parsePersonaCommand, personaList, type Persona } from './persona.ts';
 import { RelayClient } from './relay-client.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -217,9 +218,11 @@ export class Daemon {
       getIntervalMs: () => this.cfg.relay.poll_interval_ms,
       friendEnabled: () => this.cfg.relay.fallback.enabled,
       onReply: async (id, content, toolCalls, memoryProposals, via) => {
-        if (via === 'friend') {
-          // Someone else's Muse: text only, clearly labelled, and through the same privacy gate.
-          await this.deliverMuseResult(id, `（由${this.cfg.relay.fallback.friend_name}的 Muse 代答）\n${content}`);
+        const friend = this.cfg.relay.fallback.friend_name;
+        if (via === 'friend' || via === 'collab') {
+          // Holds someone else's words: text only, clearly labelled, and through the same privacy gate.
+          const label = via === 'friend' ? `（由${friend}的 Muse 代答）` : `（和${friend}的 Muse 一起回答）`;
+          await this.deliverMuseResult(id, `${label}\n${content}`);
           return;
         }
         const inbound = o.store.getInbound(id);
@@ -232,7 +235,8 @@ export class Daemon {
           const added = this.memory.proposeFromAi({ trustScope: inbound.trust_scope, allowWrite: policy.allowWrite }, memoryProposals);
           if (added.length) this.scheduleStatus();
         }
-        await this.deliverMuseResult(id, content, toolCalls);
+        const note = via === 'solo' && content.trim() ? `（${friend}的 Muse 沒有回應，這次由我的 Muse 單獨回答）\n` : '';
+        await this.deliverMuseResult(id, note + content, toolCalls);
       },
       onTyping: async (id) => {
         const inbound = o.store.getInbound(id);
@@ -247,7 +251,7 @@ export class Daemon {
         if (!this.progress.hasTask(id)) return;
         if (stage === 'claimed' || stage === 'thinking' || stage === 'searching' || stage === 'drafting') {
           this.progress.setStage(id, stage, label);
-        } else if (stage === 'handover') this.progress.setStage(id, 'handover');
+        } else if (stage === 'handover' || stage === 'consulting') this.progress.setStage(id, stage);
         else if (stage === 'handback') this.progress.setStage(id, 'relayed');
       },
       onAck: async (id) => {
@@ -1037,6 +1041,16 @@ export class Daemon {
       return;
     }
 
+    const friendCmd = decision.trustScope === 'owner' ? parseFriendCommand(decision.content) : null;
+    if (friendCmd) {
+      const problem = this.friendCommandProblem(friendCmd, msg);
+      if (problem) {
+        this.enqueue(async () => void (await this.replies.reply(msg.id, problem)));
+        return;
+      }
+      decision.content = friendCmd.text;
+    }
+
     const { images, notices } = selectImages(msg.attachments);
     if (!decision.content && images.length === 0) {
       const reason = notices.join('；') || '沒有可以查看的圖片';
@@ -1069,7 +1083,7 @@ export class Daemon {
       visibility,
       privacyContext,
       memoryPolicy,
-      ...this.fallbackFor(decision, msg),
+      ...this.friendTermsFor(friendCmd?.kind ?? null, decision, msg),
     };
     this.progress.start({
       sourceId: msg.id,
@@ -1088,13 +1102,35 @@ export class Daemon {
     this.enqueue(() => this.handleInbound(input));
   }
 
-  /** Only the Owner's own text messages may go to a friend's Muse; DMs only when explicitly allowed. */
-  private fallbackFor(d: { trustScope: string; isDM: boolean }, msg: DiscordMessage): Pick<MuseInboundMessage, 'fallback'> {
+  /** Why `!協作` / `!私密` cannot run as typed, or null when it can. */
+  private friendCommandProblem(cmd: FriendCommand, msg: DiscordMessage): string | null {
+    const files = !!msg.attachments?.length;
+    if (cmd.kind === 'private') return cmd.text || files ? null : '用法：`!私密 <問題>`，這則訊息不會轉給朋友的 Muse。';
+    const c = this.cfg;
+    if (files) return '⚠️ `!協作` 目前只支援文字，請拿掉附件再試一次。';
+    if (!cmd.text) return '用法：`!協作 <問題>`，會先請教朋友的 Muse，再由你的 Muse 整合答案。';
+    if (c.muse.kind !== 'relay' || !c.relay.fallback.enabled) return '⚠️ 尚未啟用朋友的 Muse，請到 MuseCord「權限與連線設定 → 朋友的 Muse 代答」設定。';
+    if (!this.relay.collabSupported) return '⚠️ 中繼的 Worker 版本太舊，還不能使用 `!協作`。請在 relay/ 目錄重新部署。';
+    return null;
+  }
+
+  /**
+   * Only the Owner's own text messages may go to a friend's Muse. DMs need the setting or an explicit
+   * `!協作`; `!私密` always keeps a message home.
+   */
+  private friendTermsFor(
+    cmd: FriendCommand['kind'] | null,
+    d: { trustScope: string; isDM: boolean },
+    msg: DiscordMessage,
+  ): Pick<MuseInboundMessage, 'fallback' | 'collab'> {
     const c = this.cfg;
     const f = c.relay.fallback;
+    const terms = { wait_seconds: f.wait_seconds, daily_limit: f.daily_limit };
+    if (cmd === 'collab') return { collab: terms };
+    if (cmd === 'private') return {};
     if (c.muse.kind !== 'relay' || !f.enabled || !this.relay.friendSupported) return {};
     if (d.trustScope !== 'owner' || (d.isDM && !f.allow_dm) || msg.attachments?.length) return {};
-    return { fallback: { wait_seconds: f.wait_seconds, daily_limit: f.daily_limit } };
+    return { fallback: terms };
   }
 
   /**

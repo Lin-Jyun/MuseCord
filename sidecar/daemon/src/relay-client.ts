@@ -15,7 +15,7 @@ export interface OutboxItem {
   ok?: boolean;
   detail?: string;
   data?: unknown;
-  /** 'friend' when a friend's Muse answered instead of the Owner's. */
+  /** The friend's Muse answered alone (friend), was merged in (collab), or gave no answer (solo). */
   via?: string;
 }
 
@@ -34,7 +34,7 @@ export interface RelayClientOptions {
     content: string,
     toolCalls?: Array<{ name: string; args: Record<string, unknown> }>,
     memoryProposals?: Array<{ content: string; scope_hint?: string }>,
-    via?: 'friend',
+    via?: ReplyVia,
   ) => Promise<void>;
   /** Watch the Worker for handover support while the feature is on. */
   friendEnabled?: () => boolean;
@@ -59,8 +59,12 @@ export interface RelayStatus {
   friend: FriendStatus;
 }
 
+export type ReplyVia = 'friend' | 'collab' | 'solo';
+
 export interface FriendStatus {
   supported: boolean | null;
+  /** The Worker also knows `!協作` (v0.5.0). */
+  collab: boolean | null;
   token_set: boolean | null;
   last_seen_at: string | null;
 }
@@ -83,7 +87,7 @@ export class RelayClient {
   private ticking = false;
   private kickRequested = false;
   private state: { ok: boolean | null; detail: string | null; last_poll_at: string | null } = { ok: null, detail: null, last_poll_at: null };
-  private friend: FriendStatus = { supported: null, token_set: null, last_seen_at: null };
+  private friend: FriendStatus = { supported: null, collab: null, token_set: null, last_seen_at: null };
   private friendCheckedAt = 0;
 
   constructor(o: RelayClientOptions) {
@@ -104,14 +108,20 @@ export class RelayClient {
     return this.friend.supported !== false;
   }
 
+  get collabSupported(): boolean {
+    return this.friend.collab !== false;
+  }
+
   /** Settings or Worker may have changed: look again on the next tick. */
   recheckFriend(): void {
     this.friendCheckedAt = 0;
   }
 
   private readFriend(health: any): void {
+    const has = (f: string) => Array.isArray(health?.features) && health.features.includes(f);
     const next: FriendStatus = {
-      supported: Array.isArray(health?.features) && health.features.includes('friend_fallback'),
+      supported: has('friend_fallback'),
+      collab: has('friend_collab'),
       token_set: typeof health?.friend_token_set === 'boolean' ? health.friend_token_set : null,
       last_seen_at: typeof health?.friend_last_seen_at === 'string' ? health.friend_last_seen_at : null,
     };
@@ -286,7 +296,7 @@ export class RelayClient {
             item.content,
             Array.isArray(item.tool_calls) ? item.tool_calls : undefined,
             Array.isArray(item.memory_proposals) ? item.memory_proposals : undefined,
-            item.via === 'friend' ? 'friend' : undefined,
+            item.via === 'friend' || item.via === 'collab' || item.via === 'solo' ? item.via : undefined,
           );
           done.push(item.id);
         } else {

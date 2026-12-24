@@ -32,6 +32,8 @@ export interface MuseInboundMessage {
   };
   /** Relay only: a friend's Muse may answer this one. The Worker keeps it to itself. */
   fallback?: { wait_seconds: number; daily_limit: number };
+  /** Relay only: `!協作` — ask the friend's Muse first, then let the Owner's Muse merge both answers. */
+  collab?: { wait_seconds: number; daily_limit: number };
 }
 
 export type MusicToolName = 'music.play' | 'music.pause' | 'music.resume' | 'music.skip' | 'music.stop' | 'music.volume';

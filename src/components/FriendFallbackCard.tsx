@@ -25,7 +25,7 @@ const ONLINE_MS = 120_000;
 function badgeFor(saved: FallbackConfig, status: StatusSnapshot | null): { label: string; className: string } {
   const friend = status?.relay?.friend;
   if (!saved.enabled) return { label: "未開啟", className: "badge-neutral" };
-  if (friend?.supported === false) return { label: "Worker 需要更新", className: "badge-warn" };
+  if (friend?.supported === false || friend?.collab === false) return { label: "Worker 需要更新", className: "badge-warn" };
   if (friend?.token_set === false) return { label: "Worker 尚未設定金鑰", className: "badge-warn" };
   if (!friend?.last_seen_at) return { label: "等待朋友的 Muse 連線", className: "badge-info" };
   return Date.now() - Date.parse(friend.last_seen_at) < ONLINE_MS
@@ -103,10 +103,11 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
           <div className="callout-body">這個功能只在「Muse 中繼」模式下有作用。</div>
         </div>
       )}
-      {saved.enabled && status?.relay?.friend?.supported === false && (
+      {saved.enabled && (status?.relay?.friend?.supported === false || status?.relay?.friend?.collab === false) && (
         <div className="callout callout-warn" role="status">
           <div className="callout-body">
-            目前的 Worker 版本太舊，還不能代答。請在 <span className="mono">relay/</span> 目錄重新執行{" "}
+            目前的 Worker 版本太舊，還不能使用{status.relay.friend.supported === false ? "代答與" : ""}{" "}
+            <span className="mono">!協作</span>。請在 <span className="mono">relay/</span> 目錄重新執行{" "}
             <span className="mono">npx wrangler deploy</span>。
           </div>
         </div>
@@ -197,6 +198,10 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
           換一把新金鑰
         </button>
       </div>
+      <span className="field-hint">
+        Discord 指令（只有你能用）：<span className="mono">!協作 問題</span> 會先請教朋友的 Muse，再由你的 Muse 整合答案；
+        <span className="mono">!私密 問題</span> 不會轉給朋友的 Muse（頻道裡的人仍看得到）。
+      </span>
       <span className="field-hint">
         設定步驟與給朋友的提示詞見 <span className="mono">docs/friend-muse-setup.md</span>。
       </span>

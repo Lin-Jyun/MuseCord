@@ -1,17 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import { ConfigError, ConfigStore, DEFAULT_CONFIG, mergeConfig } from '../../sidecar/daemon/src/config.ts';
-import { Daemon } from '../../sidecar/daemon/src/daemon.ts';
-import { Store } from '../../sidecar/daemon/src/db.ts';
-import { FileLogger } from '../../sidecar/daemon/src/logger.ts';
-import { Hub } from '../../relay/src/hub.ts';
-import { handle } from '../../relay/src/router.ts';
-import { memSql } from '../relay/helpers.ts';
-import { BOT_ID, CHANNEL_ID, FAKE_API_TOKEN, FAKE_BOT_TOKEN, fakeFetch, GUILD_ID, json, message, OWNER_ID, socketFactory, STRANGER_ID, tmpDir } from './helpers.ts';
+import { ConfigError, DEFAULT_CONFIG, mergeConfig } from '../../sidecar/daemon/src/config.ts';
+import { friendHarness as setup, RELAY_TEST_URL as URL_ } from './friend-harness.ts';
+import { BOT_ID, CHANNEL_ID, message, STRANGER_ID } from './helpers.ts';
 
-const URL_ = 'https://musecord-relay.example.test';
-const D = 'd'.repeat(64), M = 'm'.repeat(64), F = 'f'.repeat(64);
 const ID = '774000000000000001';
 const ON = { enabled: true, friend_name: '小明' };
 
@@ -36,62 +28,6 @@ test('fallback config: rejects out-of-range numbers and names that could break t
 });
 
 // ---------------------------------------------------------------- end to end (daemon + real router + real hub)
-async function setup(fallback: Record<string, unknown>, opts: { oldWorker?: boolean; keywords?: string[]; placeholder?: boolean; config?: Record<string, unknown> } = {}) {
-  let t = Date.now();
-  const hub = new Hub(memSql(), () => t);
-  const env = { DAEMON_TOKEN: D, MUSE_TOKEN: M, FRIEND_TOKEN: F };
-  const inbox: any[] = [];
-  const call = async (op: string, body: any, limit: number): Promise<unknown> => {
-    if (op === 'daemon.inbox') inbox.push(...body.messages);
-    const ops: Record<string, () => unknown> = {
-      'daemon.inbox': () => hub.daemonInbox(body), 'daemon.outbox': () => hub.daemonOutbox(limit), 'daemon.ack': () => hub.daemonAck(body),
-      health: () => (opts.oldWorker ? { ...hub.health(), features: ['progress'] } : hub.health()),
-    };
-    return ops[op]!();
-  };
-  const dir = tmpDir();
-  const store = new Store(path.join(dir, 'musecord.db'));
-  const config = new ConfigStore(dir);
-  config.set({
-    allowed_guild_id: GUILD_ID, trusted_sender_ids: [OWNER_ID], progress: { discord_placeholder: opts.placeholder ?? false },
-    muse: { kind: 'relay' }, relay: { url: URL_, poll_interval_ms: 1000, fallback }, ...opts.config,
-  });
-  let mid = 960000000000000000n;
-  const f = fakeFetch((c) => {
-    if (c.url.startsWith(URL_)) {
-      return handle(new Request(c.url, { method: c.init.method, headers: c.init.headers as Record<string, string>, ...(typeof c.init.body === 'string' ? { body: c.init.body } : {}) }), env, call);
-    }
-    if (c.url.endsWith('/users/@me')) return json(200, { id: BOT_ID, username: 'muse' });
-    if (c.url.endsWith('/gateway/bot')) return json(200, { url: 'wss://gateway.discord.gg' });
-    if (c.url.endsWith('/typing')) return new Response(null, { status: 204 });
-    if (/\/messages(\/\d+)?$/.test(c.url)) return json(200, { id: String(mid++) });
-    return json(404, {});
-  });
-  const sf = socketFactory();
-  const daemon = new Daemon({
-    dataDir: dir, logger: new FileLogger({ dir: path.join(dir, 'logs'), minLevel: 'debug' }), store, config,
-    emit: () => undefined, fetchImpl: f.fn, createSocket: sf.create, statusThrottleMs: 0,
-  });
-  await daemon.bootstrap({ secrets: { discord_bot_token: FAKE_BOT_TOKEN, local_api_token: FAKE_API_TOKEN, muse_api_key: null, relay_daemon_token: D, privacy_keywords: opts.keywords ?? [] } });
-  await daemon.starting;
-  const ws = sf.last();
-  ws.push({ op: 10, d: { heartbeat_interval: 60_000 } });
-  ws.push({ op: 0, t: 'READY', s: 1, d: { session_id: 'x', resume_gateway_url: 'wss://r.discord.gg', user: { id: BOT_ID, username: 'muse' }, guilds: [{ id: GUILD_ID }] } });
-  ws.push({ op: 0, t: 'GUILD_CREATE', s: 2, d: { id: GUILD_ID } });
-  let seq = 3;
-  const until = async (ok: () => boolean, what: string) => {
-    for (let i = 0; i < 150; i++) { if (ok()) return; await new Promise((r) => setTimeout(r, 10)); }
-    assert.fail(`timed out: ${what}`);
-  };
-  return {
-    hub, daemon, inbox, until, tick: (ms: number) => (t += ms),
-    send: async (d: any) => { const n = inbox.length; ws.push({ op: 0, t: 'MESSAGE_CREATE', s: seq++, d }); await until(() => inbox.length > n, 'pushed to the Worker'); },
-    kick: () => (daemon as any).relay.kick(),
-    said: () => f.calls.filter((c) => /discord\.com.*\/messages(\/\d+)?$/.test(c.url) && c.body?.content).map((c) => String(c.body.content)),
-    [Symbol.asyncDispose]: () => daemon.shutdown(),
-  };
-}
-
 test('fallback e2e: silent Muse → friend answers → Discord shows who answered, exactly once', async () => {
   await using s = await setup(ON, { placeholder: true });
   await s.send(message({ id: ID, content: `<@${BOT_ID}> 什麼是 CORS` }));
@@ -166,7 +102,7 @@ test('fallback status: reports the friend’s Muse; an old Worker is reported an
   {
     await using s = await setup(ON);
     await s.until(() => s.daemon.status().relay.friend.supported === true, 'supported');
-    assert.deepEqual(s.daemon.status().relay.friend, { supported: true, token_set: true, last_seen_at: null });
+    assert.deepEqual(s.daemon.status().relay.friend, { supported: true, collab: true, token_set: true, last_seen_at: null });
   }
   await using s = await setup(ON, { oldWorker: true });
   await s.until(() => s.daemon.status().relay.friend.supported === false, 'old Worker');

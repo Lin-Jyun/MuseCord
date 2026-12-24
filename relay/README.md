@@ -40,6 +40,7 @@ MuseCord 在訊息附上 `fallback: { wait_seconds: 60–480, daily_limit: 1–1
 - **只有一個回覆**：先到的算數，另一方得到 `409`，轉交內容立即清除。
 - **逾時**：朋友領取後 10 分鐘沒回覆就作廢；雙方都不會再處理時才送出 `expired`。
 - **每日上限**：以 24 小時內領取的訊息數計算，訊息編號保留 2 天，內容最多 24 小時。
+- **協作**：訊息帶 `collab: { wait_seconds, daily_limit }` 時，先保留給朋友的 Muse（`progress` 的 `stage` 為 `consulting`）。朋友回覆後，把問題和答案合成一則交給原本的 Muse，並降為 `trustScope: "friend"`、不帶記憶，因為內容含外部文字。朋友離線（2 分鐘沒來）、額滿、略過、`wait_seconds` 內沒領取或領取後 5 分鐘沒回覆，就以原訊息交給原本的 Muse；原本的 Muse 之後沒回覆，則直接送出朋友的答案。
 - **停用**：`npx wrangler secret delete FRIEND_TOKEN` 後，`/friend/*` 一律回 `401`。
 
 ### 看圖（`GET /muse/image`）
@@ -74,7 +75,7 @@ Muse 只需要連到這個 Worker，圖片由 Worker 當場向 Discord 抓取並
 
 | `type` | 欄位 | 說明 |
 | :--- | :--- | :--- |
-| `reply` | `{ id, type, source_message_id, content, tool_calls?, memory_proposals?, via? }` | `content` 為回覆文字；有工具呼叫時附 `tool_calls`，有記憶提議時附 `memory_proposals`（daemon 只在該訊息 `allowWrite` 時收錄），朋友的 Muse 代答時附 `via: "friend"`，其餘情況省略。 |
+| `reply` | `{ id, type, source_message_id, content, tool_calls?, memory_proposals?, via? }` | `content` 為回覆文字；有工具呼叫時附 `tool_calls`，有記憶提議時附 `memory_proposals`（daemon 只在該訊息 `allowWrite` 時收錄），朋友的 Muse 有參與時附 `via`：`friend`（代答）、`collab`（整合兩邊答案）、`solo`（問過但沒回應），其餘情況省略。 |
 | `typing` | `{ id, type, source_message_id }` | 舊行為不變。 |
 | `progress` | `{ id, type, source_message_id, stage, label? }` | `stage` 為 `claimed`（claim 自動寫入）／`thinking`／`searching`／`drafting`，以及 `handover`（朋友的 Muse 已接手）／`handback`（朋友不代答，改等原本的 Muse）；`label` 選填 ≤ 60 字（前後空白去除、控制字元移除）。同一來源最多保留最新一筆未拉取進度（刪舊插新）。 |
 | `admin_result` | `{ id, type, source_message_id (= request_id), ok, detail?, data? }` | 只由 `admin_queue` 任務產生（含逾時／`not_supported` 自動回報）；`detail` ≤ 4000 字、`data` 為 JSON 值。結果僅供 App 讀取，絕不進 Discord。 |

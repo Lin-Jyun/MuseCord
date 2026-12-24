@@ -6,7 +6,7 @@ import type { TrustScope } from './filter.ts';
 import type { Logger } from './logger.ts';
 import { sanitizeProgressLabel, type PrivacyScanOptions } from './privacy.ts';
 
-export type TaskStage = 'queued' | 'relayed' | 'claimed' | 'thinking' | 'searching' | 'drafting' | 'handover' | 'sending';
+export type TaskStage = 'queued' | 'relayed' | 'claimed' | 'thinking' | 'searching' | 'drafting' | 'handover' | 'consulting' | 'sending';
 
 export interface ActiveTask {
   source_message_id: string;
@@ -186,9 +186,12 @@ export class ProgressManager {
     const c = this.o.getConfig();
     const seconds = elapsedOverride ?? Math.max(0, Math.floor((this.now() - task.startedAtMs) / 1000));
     const who = this.personaTag(task);
-    const slow = seconds >= c.progress.slow_threshold_seconds;
+    const friend = c.relay.fallback.friend_name;
+    // These stages say who everyone is waiting for; the generic "slow" text would hide that.
+    const plain = ['queued', 'relayed', 'handover', 'consulting'].includes(task.stage);
+    const slow = seconds >= c.progress.slow_threshold_seconds && !plain;
     let text: string;
-    if (slow && task.stage !== 'queued' && task.stage !== 'relayed' && task.stage !== 'handover') {
+    if (slow) {
       text = `⏳ Muse（${who}）處理較久，仍在等待中…（${seconds} 秒）`;
     } else {
       switch (task.stage) {
@@ -211,7 +214,10 @@ export class ProgressManager {
           text = `✍️ Muse（${who}）正在整理回覆…（${seconds} 秒）`;
           break;
         case 'handover':
-          text = `🤝 Muse 還沒回覆，已交給${c.relay.fallback.friend_name}的 Muse…（${seconds} 秒）`;
+          text = `🤝 Muse 還沒回覆，已交給${friend}的 Muse…（${seconds} 秒）`;
+          break;
+        case 'consulting':
+          text = `🤝 正在請教${friend}的 Muse，之後會整合答案…（${seconds} 秒）`;
           break;
         case 'sending':
           text = `📤 正在送出回覆…（${seconds} 秒）`;

@@ -182,6 +182,7 @@ export type ActiveTaskStage =
   | "searching"
   | "drafting"
   | "handover"
+  | "consulting"
   | "sending";
 
 /** 進行中的思考任務；只含階段與安全標籤，不含任何對話原文。 */
@@ -244,7 +245,7 @@ export interface StatusSnapshot {
     last_poll_at: string | null;
     pending_inbox: number;
     /** 朋友的 Muse 代答狀態；null 表示還不知道，舊後端可能尚未回傳。 */
-    friend?: { supported: boolean | null; token_set: boolean | null; last_seen_at: string | null };
+    friend?: { supported: boolean | null; collab?: boolean | null; token_set: boolean | null; last_seen_at: string | null };
   };
   /** v0.3.0：Bot 已加入的伺服器清單；舊後端可能尚未回傳。 */
   joined_guilds?: JoinedGuild[];

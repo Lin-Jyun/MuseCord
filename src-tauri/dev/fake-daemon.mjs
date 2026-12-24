@@ -216,7 +216,7 @@ function getStatusSnapshot() {
       detail: relayHealth.detail,
       last_poll_at: relayHealth.last_poll_at,
       pending_inbox: relayHealth.pending_inbox,
-      friend: { supported: true, token_set: true, last_seen_at: null },
+      friend: { supported: true, collab: true, token_set: true, last_seen_at: null },
     },
   };
 }
