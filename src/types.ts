@@ -33,6 +33,8 @@ export interface FallbackConfig {
   enabled: boolean;
   friend_name: string;
   allow_dm: boolean;
+  /** 開放其他人使用 !協作；舊後端可能尚未回傳。 */
+  collab_guests?: boolean;
   wait_seconds: number;
   daily_limit: number;
 }

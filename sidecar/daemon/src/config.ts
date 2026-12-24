@@ -77,6 +77,8 @@ export interface FallbackConfig {
   enabled: boolean;
   friend_name: string;
   allow_dm: boolean;
+  /** Let friends and public-channel guests use `!協作`. */
+  collab_guests: boolean;
   wait_seconds: number;
   daily_limit: number;
 }
@@ -124,7 +126,7 @@ export const DEFAULT_CONFIG: Config = {
   relay: {
     url: null,
     poll_interval_ms: 3000,
-    fallback: { enabled: false, friend_name: '朋友', allow_dm: false, wait_seconds: 180, daily_limit: 20 },
+    fallback: { enabled: false, friend_name: '朋友', allow_dm: false, collab_guests: false, wait_seconds: 180, daily_limit: 20 },
   },
   access: {
     friends: { enabled: false, user_ids: [] },
@@ -328,7 +330,7 @@ export function validateConfig(c: Config): void {
   }
   if (!isInt(c.relay.poll_interval_ms, 1000, 60_000)) throw new ConfigError('中繼輪詢間隔必須介於 1000–60000 毫秒');
   const fb = c.relay.fallback;
-  if (typeof fb.enabled !== 'boolean' || typeof fb.allow_dm !== 'boolean') throw new ConfigError('代答開關必須是布林值');
+  if (typeof fb.enabled !== 'boolean' || typeof fb.allow_dm !== 'boolean' || typeof fb.collab_guests !== 'boolean') throw new ConfigError('代答開關必須是布林值');
   if (typeof fb.friend_name !== 'string' || !FRIEND_NAME.test(fb.friend_name)) {
     throw new ConfigError('朋友的名稱必須是 1–20 字，不可包含 * _ ~ ` | < > @ # [ ] ( ) 等符號');
   }

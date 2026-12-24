@@ -66,7 +66,7 @@ test('!協作: friend offline → the Owner’s Muse answers alone and says so',
   s.hub.museReply({ source_message_id: ID, content: '自己答' });
   s.kick();
   await s.until(() => s.said().some((c) => c.includes('自己答')), 'solo answer');
-  assert.deepEqual(s.said().slice(-1), ['（小明的 Muse 沒有回應，這次由我的 Muse 單獨回答）\n自己答']);
+  assert.deepEqual(s.said().slice(-1), ['（小明的 Muse 沒有回應，以下是單獨回答）\n自己答']);
 });
 
 test('!協作: an explicit command also works in a DM; usage and setup problems are explained, nothing is sent', async () => {
@@ -90,9 +90,42 @@ test('!協作: an explicit command also works in a DM; usage and setup problems 
   });
 });
 
-test('both commands belong to the Owner: from anyone else they are ordinary text', async () => {
-  await using s = await friendHarness(ON, { config: { access: { public_channels: { enabled: true, channel_ids: [CHANNEL_ID] } } } });
-  await s.send(say('!協作 x', { author: { id: STRANGER_ID, username: 'x' } }));
+const PUBLIC = { config: { access: { public_channels: { enabled: true, channel_ids: [CHANNEL_ID] }, user_cooldown_seconds: 0, channel_cooldown_seconds: 0 } } };
+const guest = { author: { id: STRANGER_ID, username: 'x' } };
+
+test('guests: !協作 is closed by default and says so, without using anyone’s quota', async () => {
+  await using s = await friendHarness(ON, PUBLIC);
+  await s.say(say('!協作 x', guest));
+  await s.until(() => s.said().some((c) => /只開放給/.test(c)), 'closed');
+  assert.equal(s.inbox.length, 0);
+});
+
+test('guests: once opened, !協作 works end to end but may use only half of the daily limit; plain messages still stay home', async () => {
+  await using s = await friendHarness({ ...ON, collab_guests: true, daily_limit: 5 }, PUBLIC);
+  s.hub.friendWake();
+  await s.send(say('!協作 怎麼備份', guest));
+  assert.deepEqual(s.inbox[0].collab, { wait_seconds: 180, daily_limit: 2 });
+  assert.equal(s.inbox[0].trustScope, 'public');
+  s.hub.friendClaim({});
+  s.hub.friendReply({ source_message_id: ID, content: '3-2-1' });
+  s.hub.museClaim({});
+  s.hub.museReply({ source_message_id: ID, content: '備份三份' });
+  s.kick();
+  await s.until(() => s.said().includes('（和小明的 Muse 一起回答）\n備份三份'), 'merged');
+  await s.send(say('一般問題', { ...guest, id: '775000000000000003' }));
+  assert.equal(s.inbox[1].fallback, undefined);
+  assert.equal(s.inbox[1].collab, undefined);
+  await s.send(say('!協作 主人的問題', { id: '775000000000000004' }));
+  assert.equal(s.inbox[2].collab.daily_limit, 5, 'the Owner keeps the full limit');
+});
+
+test('guests: !私密 is the Owner’s; from others, and !協作 while the feature is off, it is ordinary text', async () => {
+  {
+    await using s = await friendHarness(ON, PUBLIC);
+    await s.send(say('!私密 x', guest));
+    assert.equal(s.inbox[0].content, '!私密 x');
+  }
+  await using s = await friendHarness({ ...ON, enabled: false }, PUBLIC);
+  await s.send(say('!協作 x', guest));
   assert.equal(s.inbox[0].content, '!協作 x');
-  assert.equal(s.inbox[0].collab, undefined);
 });

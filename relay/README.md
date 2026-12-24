@@ -35,7 +35,7 @@ MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都�
 
 MuseCord 在訊息附上 `fallback: { wait_seconds: 60–480, daily_limit: 1–100 }` 時，原本的 Muse 沒回覆就開放給朋友的 Muse 領取。沒有這個欄位就絕不轉交。設定步驟見 [docs/friend-muse-setup.md](../docs/friend-muse-setup.md)。
 
-- **轉交什麼**：只有 `messageId`、`authorDisplayName`、`content`。Owner 以外的訊息、附圖的訊息，即使帶了 `fallback` 也不轉交。
+- **轉交什麼**：只有 `messageId`、`authorDisplayName`、`content`。Owner 以外的訊息即使帶了 `fallback` 也不轉交（`collab` 可以，由 MuseCord 的開關決定）；附圖的訊息一律不轉交。
 - **何時轉交**：送達後 `wait_seconds`。原本的 Muse 回報 `searching`／`drafting`（或第一次領取時的 `thinking`）會重新計時，最多到送達後 8 分鐘；它用完 5 次領取則立即轉交。
 - **只有一個回覆**：先到的算數，另一方得到 `409`，轉交內容立即清除。
 - **逾時**：朋友領取後 10 分鐘沒回覆就作廢；雙方都不會再處理時才送出 `expired`。

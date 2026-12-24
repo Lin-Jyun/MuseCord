@@ -139,9 +139,21 @@ test('collab: the Owner’s Muse is silent, declines or gives up after the frien
   posted(s);
 });
 
-test('collab: ignored for guests and attachments; text never outlives 24 h', () => {
+test('collab: guests can ask too when MuseCord says so; unanswered questions keep their guest scope', () => {
   const s = setup();
-  s.hub.daemonInbox({ messages: [msg(ID, { trustScope: 'public' }), msg(ID2, { attachments: [{ url: 'x' }] })] });
+  s.hub.daemonInbox({ messages: [msg(ID, { trustScope: 'public', conversationKey: 'public:1:2' })] });
+  assert.equal(s.friend().length, 1);
+  s.hub.friendAck({ source_message_id: ID });
+  const m = s.muse()[0];
+  assert.deepEqual([m.trustScope, m.conversationKey], ['public', 'public:1:2']);
+  s.hub.daemonInbox({ messages: [msg(ID2, { trustScope: 'public', collab: undefined, fallback: { wait_seconds: 60, daily_limit: 20 } })] });
+  s.tick(9 * MIN);
+  assert.equal(s.friend().length, 0, 'the backup itself stays Owner-only');
+});
+
+test('collab: ignored for unknown scopes and attachments; text never outlives 24 h', () => {
+  const s = setup();
+  s.hub.daemonInbox({ messages: [msg(ID, { trustScope: undefined }), msg(ID2, { attachments: [{ url: 'x' }] })] });
   assert.equal(s.friend({ max: 5 }).length, 0);
   assert.equal(s.muse({ max: 5 }).length, 2, 'handled as ordinary messages');
   const s2 = setup();

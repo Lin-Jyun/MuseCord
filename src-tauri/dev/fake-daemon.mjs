@@ -60,7 +60,7 @@ const DEFAULT_CONFIG = {
   relay: {
     url: null,
     poll_interval_ms: 3000,
-    fallback: { enabled: false, friend_name: "朋友", allow_dm: false, wait_seconds: 180, daily_limit: 20 },
+    fallback: { enabled: false, friend_name: "朋友", allow_dm: false, collab_guests: false, wait_seconds: 180, daily_limit: 20 },
   },
   access: {
     friends: { enabled: false, user_ids: [] },

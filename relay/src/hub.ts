@@ -240,7 +240,9 @@ interface FriendTerms { waitMs: number; dailyLimit: number }
 /** Handover terms MuseCord attached to a message; null means the friend's Muse must never see it. */
 function friendTerms(m: Record<string, unknown>, key: 'fallback' | 'collab'): FriendTerms | null {
   const f = m[key];
-  if (!isPlainObject(f) || m.trustScope !== 'owner' || m.attachments !== undefined) return null;
+  // The backup is for the Owner's messages only; MuseCord may open collaboration to guests.
+  const scopes = key === 'collab' ? ['owner', 'friend', 'public'] : ['owner'];
+  if (!isPlainObject(f) || !scopes.includes(String(m.trustScope)) || m.attachments !== undefined) return null;
   if (typeof m.content !== 'string' || !m.content.trim()) return null;
   const { wait_seconds: wait, daily_limit: limit } = f as { wait_seconds?: unknown; daily_limit?: unknown };
   const int = (v: unknown, min: number, max: number): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;

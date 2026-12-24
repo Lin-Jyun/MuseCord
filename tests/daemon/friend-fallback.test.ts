@@ -9,9 +9,9 @@ const ON = { enabled: true, friend_name: '小明' };
 
 // ---------------------------------------------------------------- config
 test('fallback config: off by default; partial updates keep the rest; saving only the url does not reset it', () => {
-  assert.deepEqual(DEFAULT_CONFIG.relay.fallback, { enabled: false, friend_name: '朋友', allow_dm: false, wait_seconds: 180, daily_limit: 20 });
+  assert.deepEqual(DEFAULT_CONFIG.relay.fallback, { enabled: false, friend_name: '朋友', allow_dm: false, collab_guests: false, wait_seconds: 180, daily_limit: 20 });
   let c = mergeConfig(DEFAULT_CONFIG, { relay: { url: URL_, fallback: { enabled: true, friend_name: ' 小明 ' } } });
-  assert.deepEqual(c.relay.fallback, { enabled: true, friend_name: '小明', allow_dm: false, wait_seconds: 180, daily_limit: 20 });
+  assert.deepEqual(c.relay.fallback, { enabled: true, friend_name: '小明', allow_dm: false, collab_guests: false, wait_seconds: 180, daily_limit: 20 });
   c = mergeConfig(c, { relay: { url: URL_, poll_interval_ms: 5000 } });
   assert.equal(c.relay.fallback.friend_name, '小明');
   const old = mergeConfig(DEFAULT_CONFIG, { relay: { url: URL_, poll_interval_ms: 3000 } });
@@ -20,7 +20,7 @@ test('fallback config: off by default; partial updates keep the rest; saving onl
 
 test('fallback config: rejects out-of-range numbers and names that could break the label', () => {
   const bad = [
-    { wait_seconds: 59 }, { wait_seconds: 481 }, { wait_seconds: '180' }, { daily_limit: 0 }, { daily_limit: 101 }, { enabled: 'yes' }, { allow_dm: 1 },
+    { wait_seconds: 59 }, { wait_seconds: 481 }, { wait_seconds: '180' }, { daily_limit: 0 }, { daily_limit: 101 }, { enabled: 'yes' }, { allow_dm: 1 }, { collab_guests: 'yes' },
     { friend_name: '' }, { friend_name: '   ' }, { friend_name: 'x'.repeat(21) }, { friend_name: 'a\nb' }, { friend_name: '**x**' }, { friend_name: '<@1>' }, { friend_name: 5 },
   ];
   for (const f of bad) assert.throws(() => mergeConfig(DEFAULT_CONFIG, { relay: { fallback: f } }), ConfigError, JSON.stringify(f));

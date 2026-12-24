@@ -15,6 +15,7 @@ const DEFAULTS: FallbackConfig = {
   enabled: false,
   friend_name: "朋友",
   allow_dm: false,
+  collab_guests: false,
   wait_seconds: 180,
   daily_limit: 20,
 };
@@ -38,6 +39,7 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
   const [enabled, setEnabled] = useState(saved.enabled);
   const [name, setName] = useState(saved.friend_name);
   const [allowDm, setAllowDm] = useState(saved.allow_dm);
+  const [collabGuests, setCollabGuests] = useState(saved.collab_guests ?? false);
   const [wait, setWait] = useState(String(saved.wait_seconds));
   const [limit, setLimit] = useState(String(saved.daily_limit));
   const [busy, setBusy] = useState(false);
@@ -47,9 +49,10 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
     setEnabled(saved.enabled);
     setName(saved.friend_name);
     setAllowDm(saved.allow_dm);
+    setCollabGuests(saved.collab_guests ?? false);
     setWait(String(saved.wait_seconds));
     setLimit(String(saved.daily_limit));
-  }, [saved.enabled, saved.friend_name, saved.allow_dm, saved.wait_seconds, saved.daily_limit]);
+  }, [saved.enabled, saved.friend_name, saved.allow_dm, saved.collab_guests, saved.wait_seconds, saved.daily_limit]);
 
   const badge = badgeFor(saved, status);
   const relayMode = config?.muse?.kind === "relay";
@@ -78,6 +81,7 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
             enabled,
             friend_name: name.trim(),
             allow_dm: allowDm,
+            collab_guests: collabGuests,
             wait_seconds: Number(wait),
             daily_limit: Number(limit),
           },
@@ -96,7 +100,7 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
         <span className={`badge ${badge.className}`}>{badge.label}</span>
       </h2>
       <p className="field-hint">
-        你的 Muse 太久沒回覆時（例如額度用完），把你的訊息交給朋友的 Muse 回答，並標明是誰代答。只轉交你本人的文字訊息，不含人設、記憶與前文；訪客和附圖的訊息不會轉交。
+        你的 Muse 太久沒回覆時（例如額度用完），把你的訊息交給朋友的 Muse 回答，並標明是誰代答。只轉交你本人的文字訊息，不含人設、記憶與前文；附圖的訊息和其他人的一般訊息不會轉交。
       </p>
       {!relayMode && (
         <div className="callout callout-info">
@@ -136,6 +140,18 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
           onChange={(e) => setAllowDm(e.target.checked)}
         />
         <span>我私訊 Bot 的內容也可以轉交（朋友會看得到）</span>
+      </label>
+      <label className="checkbox-option" htmlFor="fallback-collab-guests">
+        <input
+          id="fallback-collab-guests"
+          type="checkbox"
+          checked={collabGuests}
+          disabled={busy}
+          onChange={(e) => setCollabGuests(e.target.checked)}
+        />
+        <span>
+          其他人也能用 <span className="mono">!協作</span>（他們的問題會交給朋友的 Muse，最多用掉每日上限的一半；請先取得朋友同意）
+        </span>
       </label>
       <div className="field">
         <label htmlFor="fallback-name">朋友的名稱（1–20 字，會顯示在代答訊息上）</label>
@@ -199,8 +215,8 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
         </button>
       </div>
       <span className="field-hint">
-        Discord 指令（只有你能用）：<span className="mono">!協作 問題</span> 會先請教朋友的 Muse，再由你的 Muse 整合答案；
-        <span className="mono">!私密 問題</span> 不會轉給朋友的 Muse（頻道裡的人仍看得到）。
+        Discord 指令：<span className="mono">!協作 問題</span> 會先請教朋友的 Muse，再由你的 Muse 整合答案；
+        <span className="mono">!私密 問題</span>（只有你能用）不會轉給朋友的 Muse，但頻道裡的人仍看得到。
       </span>
       <span className="field-hint">
         設定步驟與給朋友的提示詞見 <span className="mono">docs/friend-muse-setup.md</span>。

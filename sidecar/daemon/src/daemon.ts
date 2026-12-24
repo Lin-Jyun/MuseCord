@@ -235,7 +235,7 @@ export class Daemon {
           const added = this.memory.proposeFromAi({ trustScope: inbound.trust_scope, allowWrite: policy.allowWrite }, memoryProposals);
           if (added.length) this.scheduleStatus();
         }
-        const note = via === 'solo' && content.trim() ? `（${friend}的 Muse 沒有回應，這次由我的 Muse 單獨回答）\n` : '';
+        const note = via === 'solo' && content.trim() ? `（${friend}的 Muse 沒有回應，以下是單獨回答）\n` : '';
         await this.deliverMuseResult(id, note + content, toolCalls);
       },
       onTyping: async (id) => {
@@ -1041,9 +1041,12 @@ export class Daemon {
       return;
     }
 
-    const friendCmd = decision.trustScope === 'owner' ? parseFriendCommand(decision.content) : null;
+    let friendCmd = parseFriendCommand(decision.content);
+    // Guests: `!協作` only while the friend's Muse is set up; `!私密` means nothing (they are never handed over).
+    if (decision.trustScope !== 'owner' && (friendCmd?.kind !== 'collab' || !c.relay.fallback.enabled)) friendCmd = null;
     if (friendCmd) {
-      const problem = this.friendCommandProblem(friendCmd, msg);
+      const closed = decision.trustScope !== 'owner' && !c.relay.fallback.collab_guests;
+      const problem = closed ? '⚠️ `!協作` 目前只開放給 Bot 的主人使用。' : this.friendCommandProblem(friendCmd, msg);
       if (problem) {
         this.enqueue(async () => void (await this.replies.reply(msg.id, problem)));
         return;
@@ -1115,8 +1118,8 @@ export class Daemon {
   }
 
   /**
-   * Only the Owner's own text messages may go to a friend's Muse. DMs need the setting or an explicit
-   * `!協作`; `!私密` always keeps a message home.
+   * Only the Owner's own text messages may go to a friend's Muse, plus guests' `!協作` once opened.
+   * DMs need the setting or an explicit `!協作`; `!私密` always keeps a message home.
    */
   private friendTermsFor(
     cmd: FriendCommand['kind'] | null,
@@ -1126,7 +1129,8 @@ export class Daemon {
     const c = this.cfg;
     const f = c.relay.fallback;
     const terms = { wait_seconds: f.wait_seconds, daily_limit: f.daily_limit };
-    if (cmd === 'collab') return { collab: terms };
+    // Guests share the friend's quota but may only use half of it, so the Owner's backup still works.
+    if (cmd === 'collab') return { collab: d.trustScope === 'owner' ? terms : { ...terms, daily_limit: Math.max(1, Math.floor(f.daily_limit / 2)) } };
     if (cmd === 'private') return {};
     if (c.muse.kind !== 'relay' || !f.enabled || !this.relay.friendSupported) return {};
     if (d.trustScope !== 'owner' || (d.isDM && !f.allow_dm) || msg.attachments?.length) return {};
