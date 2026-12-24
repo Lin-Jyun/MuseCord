@@ -60,6 +60,7 @@ const DEFAULT_CONFIG = {
   relay: {
     url: null,
     poll_interval_ms: 3000,
+    fallback: { enabled: false, friend_name: "朋友", allow_dm: false, wait_seconds: 180, daily_limit: 20 },
   },
   access: {
     friends: { enabled: false, user_ids: [] },
@@ -215,6 +216,7 @@ function getStatusSnapshot() {
       detail: relayHealth.detail,
       last_poll_at: relayHealth.last_poll_at,
       pending_inbox: relayHealth.pending_inbox,
+      friend: { supported: true, token_set: true, last_seen_at: null },
     },
   };
 }
@@ -422,7 +424,11 @@ function validateAndMergeConfig(patch) {
   }
 
   if (patch.relay && typeof patch.relay === "object") {
-    const r = { ...next.relay, ...patch.relay };
+    const r = {
+      ...next.relay,
+      ...patch.relay,
+      fallback: { ...next.relay.fallback, ...patch.relay.fallback },
+    };
     if (r.url !== null && r.url !== "") {
       if (typeof r.url !== "string" || !/^https:\/\/.+/i.test(r.url)) {
         return {

@@ -20,6 +20,8 @@
     Pop $0
     nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:theater_token.MuseCord'
     Pop $0
+    nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:relay_friend_token.MuseCord'
+    Pop $0
     Delete "$LOCALAPPDATA\com.musecord.app\privacy-keywords.dpapi"
     RMDir /r "$LOCALAPPDATA\com.musecord.app\bin"
   ${EndIf}

@@ -18,6 +18,7 @@
   - **OpenAI 相容 API / 本機 Ollama**：支援任意 OpenAI Chat Completions 介面（如 `http://127.0.0.1:11434/v1/chat/completions` 或雲端 API）。
   - **Mock 測試模式**：不接 AI 先驗證 Discord Bot 連線與回覆流程。
 - **看圖**：@Bot 或私訊時附上圖片（PNG／JPG／WebP／GIF，最多 4 張、每張 10 MB），AI 就能查看並分析。圖片要和 @Bot 在同一則訊息；中繼模式需重新部署 Worker，並重新貼上[最新提示詞](docs/muse-relay-setup.md)，API 模式的模型要支援看圖並能讀取圖片網址。
+- **朋友的 Muse 代答（預設關閉）**：你的 Muse 太久沒回覆時（例如額度用完），把你的文字訊息交給朋友的 Muse 回答，並標明是誰代答。需朋友同意並重新部署 Worker，見[設定說明](docs/friend-muse-setup.md)。
 - **AI 娘人設切換**：內建 8 種同人人設（ChatGPT、Claude、Gemini、DeepSeek、Grok、通義千問、Kimi、豆包），支援編輯、自訂與 `!人設` 指令切換。
 - **安全預設與權限最小化（Default Deny）**
   - 預設鎖定多伺服器白名單（最多 20 個）＋僅 Owner 可用；不申請特權 Intent。
@@ -90,6 +91,7 @@ A desktop GUI to configure your Discord Bot, securely store credentials in Windo
   - **Muse Relay Mode**: Outbound-only bidirectional relay via a free Cloudflare Worker (SQLite Durable Object) — no open ports required on your PC.
   - **OpenAI-Compatible API / Local Ollama**: Works with any OpenAI Chat Completions endpoint (e.g., `http://127.0.0.1:11434/v1/chat/completions`).
   - **Mock Mode**: Test Discord connectivity and reply flows before connecting an AI backend.
+- **Friend's Muse as Backup (off by default)**: When your Muse stays silent for too long (for example, out of quota), your text message goes to a friend's Muse instead, and the reply says who answered. Needs your friend's consent and an updated relay Worker; see the [setup guide](docs/friend-muse-setup.md) (Chinese).
 - **Persona Switching**: 8 built-in fan-made AI personas (ChatGPT, Claude, Gemini, DeepSeek, Grok, Qwen, Kimi, Doubao), fully editable with custom personas and `!人設` switching.
 - **Security by Default (Default Deny)**
   - Multi-guild allowlist (up to 20 guilds) locked to the Owner by default; no privileged intents required.

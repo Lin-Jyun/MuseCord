@@ -130,6 +130,8 @@ export const api = {
     invoke<void>("copy_relay_token", { which }),
   copyLocalApiToken: () => invoke<void>("copy_local_api_token"),
   copyTheaterToken: () => invoke<void>("copy_theater_token"),
+  copyFriendToken: () => invoke<void>("copy_friend_token"),
+  rotateFriendToken: () => invoke<void>("rotate_friend_token"),
   openLogsDir: () => invoke<void>("open_logs_dir"),
   getAppPaths: () => invoke<AppPaths>("app_paths"),
   uninstallApp: (deleteData: boolean) => invoke<void>("uninstall_app", { deleteData }),

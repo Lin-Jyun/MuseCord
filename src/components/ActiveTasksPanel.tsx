@@ -27,6 +27,8 @@ function stageMeta(stage: string | undefined): StageMeta {
       return { label: "查資料中", detail: "Muse 正在查資料", percent: 72 };
     case "drafting":
       return { label: "撰寫回覆中", detail: "Muse 正在整理回覆", percent: 84 };
+    case "handover":
+      return { label: "朋友的 Muse 代答中", detail: "你的 Muse 還沒回覆，已交給朋友的 Muse", percent: 60 };
     case "sending":
       return { label: "送出回覆中", detail: "正在送出正式回覆", percent: 94 };
     default:

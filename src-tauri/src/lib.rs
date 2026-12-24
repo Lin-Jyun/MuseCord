@@ -267,6 +267,18 @@ async fn copy_theater_token() -> Result<(), String> {
     copy_secret_with_auto_clear(vault::ensure_theater_token, "影片 Worker 用 THEATER_TOKEN").await
 }
 
+#[tauri::command]
+async fn copy_friend_token() -> Result<(), String> {
+    copy_secret_with_auto_clear(vault::ensure_friend_token, "朋友的 Muse 用 FRIEND_TOKEN").await
+}
+
+#[tauri::command]
+async fn rotate_friend_token() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(vault::rotate_friend_token)
+        .await
+        .map_err(|e| format!("換新金鑰任務失敗: {e}"))?
+}
+
 pub(crate) fn open_logs_dir_impl() -> Result<(), String> {
     let dir = sidecar::logs_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("無法建立日誌資料夾: {e}"))?;
@@ -365,6 +377,8 @@ pub fn run() {
             copy_relay_token,
             copy_local_api_token,
             copy_theater_token,
+            copy_friend_token,
+            rotate_friend_token,
             open_logs_dir,
             update_check,
             update_install,

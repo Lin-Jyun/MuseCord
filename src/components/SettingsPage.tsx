@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { copyTextToClipboard } from "../clipboard";
+import { FriendFallbackCard } from "./FriendFallbackCard";
 import {
   resolveAllowedGuildIds,
   resolveMusicConfig,
@@ -1677,6 +1678,8 @@ export function SettingsPage({
           </button>
         </div>
       </form>
+
+      <FriendFallbackCard config={config} status={status} onConfigUpdated={onConfigUpdated} onToast={onToast} />
 
       <form
         className="card form-stack"

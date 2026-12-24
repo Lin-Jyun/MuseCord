@@ -9,9 +9,10 @@ pub const KEY_MUSE_API_KEY: &str = "muse_api_key";
 pub const KEY_RELAY_DAEMON_TOKEN: &str = "relay_daemon_token";
 pub const KEY_RELAY_MUSE_TOKEN: &str = "relay_muse_token";
 pub const KEY_THEATER_TOKEN: &str = "theater_token";
+pub const KEY_RELAY_FRIEND_TOKEN: &str = "relay_friend_token";
 
 /// Secrets passed to daemon on `bootstrap`.
-/// Note: `relay_muse_token` is intentionally excluded and never sent to the daemon.
+/// Note: `relay_muse_token` and `relay_friend_token` are intentionally excluded and never sent to the daemon.
 #[derive(Clone, Serialize)]
 pub struct Secrets {
     pub discord_bot_token: Option<String>,
@@ -115,6 +116,21 @@ pub fn ensure_theater_token() -> Result<String, String> {
     let token = generate_hex_token_32bytes()?;
     set_value(KEY_THEATER_TOKEN, &token)?;
     Ok(token)
+}
+
+/// Ensures `relay_friend_token` (a friend's Muse ↔ Worker) exists; generated the first time it is copied.
+pub fn ensure_friend_token() -> Result<String, String> {
+    if let Some(existing) = get_optional(KEY_RELAY_FRIEND_TOKEN)? {
+        return Ok(existing);
+    }
+    let token = generate_hex_token_32bytes()?;
+    set_value(KEY_RELAY_FRIEND_TOKEN, &token)?;
+    Ok(token)
+}
+
+/// Replaces `relay_friend_token`; the old one stays valid until the Worker secret is updated too.
+pub fn rotate_friend_token() -> Result<(), String> {
+    set_value(KEY_RELAY_FRIEND_TOKEN, &generate_hex_token_32bytes()?)
 }
 
 /// Loads all secrets required for daemon `bootstrap` (`relay_muse_token` is never included).
