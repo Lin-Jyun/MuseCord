@@ -81,7 +81,7 @@ wake "MuseCord message waiting" "{\"signal\":\"$signal\"}"
 
 ## 測試
 
-請你的 Muse 暫停 watcher，在 Discord @Bot 問一個問題。大約 3 分鐘後會先看到「已交給〇〇的 Muse」，接著是代答。測完記得請你的 Muse 重新啟動 watcher。
+請你的 Muse 停用 musecord-owner hook（或舊的 watcher），在 Discord @Bot 問一個問題。大約 3 分鐘後會先看到「已交給〇〇的 Muse」，接著是代答。測完記得請你的 Muse 重新啟用。
 
 ## 指令
 
@@ -102,6 +102,6 @@ wake "MuseCord message waiting" "{\"signal\":\"$signal\"}"
 
 - 等待時間預設 3 分鐘。中繼看不到額度，只能用「沒有回覆」判斷，所以你的 Muse 太慢時也會轉交。
 - 你的 Muse 回報正在查資料或整理回覆時會重新計時，但從送達起最多等 8 分鐘。
-- 你的 Muse 超過 1 分鐘沒有連線時（太久沒開 Muse，它在雲端可能會休眠），不等滿時間，直接轉交。
+- 你的 Muse 超過 5 分鐘沒有連線時（例如 hook 停用，或舊的 watcher 隨雲端休眠停止），不等滿時間，直接轉交；已經回報過進度的訊息除外。
 - 兩邊同時回覆時，先到的算數，Discord 上只會有一個回覆。
 - 24 小時內最多代答 20 則，可以在 MuseCord 調整。

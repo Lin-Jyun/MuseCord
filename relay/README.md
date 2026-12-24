@@ -22,7 +22,8 @@ MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都�
 | `POST /muse/admin/result` | Muse | `{ request_id, ok: boolean, detail?: string (≤4000), data?: unknown }` | `{ ok }`；只接受 `admin_queue` 中的任務，完成後標記 `done` 且永不送往 Discord |
 | `GET /muse/image?id=<messageId>&n=<0–3>` | Muse | — | 圖片本體；規則見下方「看圖」 |
 | `POST /muse/ack` | Muse | `{ source_message_id }`（決定不回覆） | `{ ok }`；寫入一筆 `ack` outbox；若該訊息已有回覆紀錄則不再寫 `ack` |
-| `GET /muse/health` | Muse | — | 同 daemon health，但沒有 `friend_token_set` |
+| `GET /muse/health` | Muse | — | 同 daemon health，但沒有 `friend_token_set`，另有 `wake_path` |
+| `GET /muse/wake/<key>` | Muse 的 hook 腳本 | 不需要金鑰；完整路徑由 `/muse/health` 的 `wake_path` 提供 | 沒有事情 `204`；有訊息或管理任務在等 `{ signal }`，不含任何內容。沒被領取時每 5 分鐘換一次 `signal`（最多 5 次），租約到期重新排隊時也會換 |
 | `POST /friend/claim` | 朋友的 Muse | `{ max?: 1–5 (1), lease_seconds?: 15–600 (120) }` | `{ messages: [{ messageId, authorDisplayName, content, claim: { lease_until } }] }` |
 | `POST /friend/reply` | 朋友的 Muse | `{ source_message_id, content }`（≤ 20000 字，只收文字） | `{ ok }`；已有人回覆 `409`，逾時 `410` |
 | `POST /friend/ack` | 朋友的 Muse | `{ source_message_id }`（不代答） | `{ ok }`；原本的 Muse 仍可回覆 |
@@ -36,7 +37,7 @@ MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都�
 MuseCord 在訊息附上 `fallback: { wait_seconds: 60–480, daily_limit: 1–100 }` 時，原本的 Muse 沒回覆就開放給朋友的 Muse 領取。沒有這個欄位就絕不轉交。設定步驟見 [docs/friend-muse-setup.md](../docs/friend-muse-setup.md)。
 
 - **轉交什麼**：只有 `messageId`、`authorDisplayName`、`content`。Owner 以外的訊息即使帶了 `fallback` 也不轉交（`collab` 可以，由 MuseCord 的開關決定）；附圖的訊息一律不轉交。
-- **何時轉交**：送達後 `wait_seconds`。原本的 Muse 回報 `searching`／`drafting`（或第一次領取時的 `thinking`）會重新計時，最多到送達後 8 分鐘；它用完 5 次領取則立即轉交。原本的 Muse 超過 1 分鐘沒有連線（例如雲端休眠）、也沒有正在處理這則時，不等 `wait_seconds`，直接轉交；協作時則直接送出朋友的答案。
+- **何時轉交**：送達後 `wait_seconds`。原本的 Muse 回報 `searching`／`drafting`（或第一次領取時的 `thinking`）會重新計時，最多到送達後 8 分鐘；它用完 5 次領取則立即轉交。原本的 Muse 超過 5 分鐘沒有連線（例如雲端休眠）、這則不在租約內、也沒有回報過上述進度時，不等 `wait_seconds`，直接轉交；協作時則直接送出朋友的答案。
 - **只有一個回覆**：先到的算數，另一方得到 `409`，轉交內容立即清除。
 - **逾時**：朋友領取後 10 分鐘沒回覆就作廢；雙方都不會再處理時才送出 `expired`。
 - **每日上限**：以 24 小時內領取的訊息數計算，訊息編號保留 2 天，內容最多 24 小時。

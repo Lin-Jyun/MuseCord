@@ -190,7 +190,7 @@ test('collab: a v0.4.0 fallback table is migrated in place and its waiting messa
 test('collab: the Owner’s Muse is asleep → the friend’s answer is posted right away instead of after the wait', () => {
   const s = setup();
   s.muse();
-  s.sleep(2 * MIN);
+  s.sleep(6 * MIN);
   s.hub.friendWake();
   s.hub.daemonInbox({ messages: [msg(ID)] });
   s.friend();
@@ -202,12 +202,26 @@ test('collab: the Owner’s Muse is asleep → the friend’s answer is posted r
 
 test('collab: falling asleep while merging → posted once the lease lapses', () => {
   const s = setup();
-  s.hub.daemonInbox({ messages: [msg(ID)] });
+  s.hub.daemonInbox({ messages: [msg(ID, { collab: { wait_seconds: 480, daily_limit: 20 } })] });
   s.friend();
   s.hub.friendReply({ source_message_id: ID, content: '朋友的答案' });
-  s.muse({ lease_seconds: 100 });
-  s.sleep(99_000);
+  s.muse({ lease_seconds: 360 });
+  s.sleep(359_000);
   assert.equal(s.items('reply').length, 0);
   s.sleep(2_000);
   assert.equal(s.items('reply').length, 1);
+});
+
+test('collab: a merge that reported progress is not cut short by silence', () => {
+  const s = setup();
+  const terms = { collab: { wait_seconds: 480, daily_limit: 20 } };
+  s.hub.daemonInbox({ messages: [msg(ID, terms)] });
+  s.friend();
+  s.hub.friendReply({ source_message_id: ID, content: '朋友的答案' });
+  s.muse({ lease_seconds: 120 });
+  s.hub.museProgress({ source_message_id: ID, stage: 'drafting' });
+  s.sleep(7 * MIN);
+  assert.equal(s.items('reply').length, 0);
+  s.hub.museReply({ source_message_id: ID, content: '整合' });
+  assert.deepEqual(s.items('reply').map((i) => [i.content, i.via]), [['整合', 'collab']]);
 });

@@ -57,10 +57,10 @@ export async function authorized(req: Request, expected: string | undefined): Pr
   return equalBytes(await sha256(m[1]), await sha256(expected));
 }
 
-/** Unguessable poll path derived from FRIEND_TOKEN: reveals nothing about it and stops working with it. */
-async function wakePath(token: string): Promise<string> {
+/** Unguessable poll path derived from a Muse's token: reveals nothing about it and stops working with it. */
+async function wakePath(role: 'muse' | 'friend', token: string): Promise<string> {
   const hex = [...(await sha256(`musecord-wake:${token}`))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  return `/friend/wake/${hex.slice(0, 32)}`;
+  return `/${role}/wake/${hex.slice(0, 32)}`;
 }
 
 /** Read at most `max` bytes regardless of Content-Length / chunked encoding. */
@@ -90,10 +90,11 @@ export async function readLimited(req: Request, max = MAX_BODY): Promise<string 
 
 export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchImpl: FetchLike = (u, i) => fetch(u, i)): Promise<Response> {
   const url = new URL(req.url);
-  if (req.method === 'GET' && url.pathname.startsWith('/friend/wake/')) {
-    const token = env.FRIEND_TOKEN ?? '';
-    if (token.length < 32 || !equalBytes(await sha256(url.pathname), await sha256(await wakePath(token)))) return json(401, { error: 'unauthorized' });
-    const { signal } = (await call('friend.wake', undefined, 0)) as { signal: string | null };
+  const waker = req.method === 'GET' ? /^\/(muse|friend)\/wake\//.exec(url.pathname)?.[1] as 'muse' | 'friend' | undefined : undefined;
+  if (waker) {
+    const token = (waker === 'muse' ? env.MUSE_TOKEN : env.FRIEND_TOKEN) ?? '';
+    if (token.length < 32 || !equalBytes(await sha256(url.pathname), await sha256(await wakePath(waker, token)))) return json(401, { error: 'unauthorized' });
+    const { signal } = (await call(`${waker}.wake`, undefined, 0)) as { signal: string | null };
     return signal ? json(200, { signal }) : new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
   }
   const route = ROUTES[`${req.method} ${url.pathname}`];
@@ -129,7 +130,8 @@ export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchI
     if (route.role === 'daemon' && route.op === 'health') {
       return json(200, { ...(result as object), friend_token_set: (env.FRIEND_TOKEN?.length ?? 0) >= 32 });
     }
-    if (route.op === 'friend.health') return json(200, { ...(result as object), wake_path: await wakePath(env.FRIEND_TOKEN!) });
+    if (route.op === 'friend.health') return json(200, { ...(result as object), wake_path: await wakePath('friend', env.FRIEND_TOKEN!) });
+    if (route.role === 'muse' && route.op === 'health') return json(200, { ...(result as object), wake_path: await wakePath('muse', env.MUSE_TOKEN!) });
     return json(200, result);
   } catch (err) {
     if (err instanceof HubError) return json(err.status, { error: err.message });

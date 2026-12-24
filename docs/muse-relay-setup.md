@@ -1,7 +1,7 @@
 # 讓你的 Muse 進駐 Discord（MuseCord 中繼模式）
 
 架構：`Discord ⇄ MuseCord（你的電腦）⇄ Cloudflare Worker ⇄ Muse（雲端）`
-MuseCord 負責 Discord 連線、人設、白名單與冷卻、Bot Token 保管；Muse 用自己的代理能力定時到 Worker 領訊息、送回覆，**和主聊天共用記憶**。
+MuseCord 負責 Discord 連線、人設、白名單與冷卻、Bot Token 保管；Muse 用內建的 hook 定時查看 Worker，有訊息時才醒來領取並回覆，**和主聊天共用記憶**。
 
 > 你的電腦要開著 MuseCord，Discord 上的 Muse 才會回覆。
 
@@ -23,26 +23,60 @@ npx wrangler secret put MUSE_TOKEN      # 同上，改用「複製 Muse 用 MUSE
 ```
 把 `wrangler deploy` 印出的網址（`https://musecord-relay.xxx.workers.dev`）填到 MuseCord 的「Worker 網址」，Muse 模式選「Muse 中繼」，按「測試中繼」。
 
-## 步驟 3：把 MUSE_TOKEN 交給 Muse（安全方式）
-muse.ai → 設定 →「**安全儲存空間**」，新增一筆，名稱 `MUSECORD_MUSE_TOKEN`，值按 MuseCord「複製 Muse 用 MUSE_TOKEN」貼上。
-不要用一般聊天貼給 Muse。
+## 步驟 3：準備 MUSE_TOKEN
+下一步 Muse 會跳出**安全輸入卡片**，到時按 MuseCord「複製 Muse 用 MUSE_TOKEN」貼進去。
+不要貼在聊天裡，也不要自己到「安全儲存空間」新增成網站帳號密碼，那種類型 hook 用不了。
 
 ## 步驟 4：把下面整段提示詞貼到 Muse 主聊天（記得把網址換成你的）
 
-> **從舊版升級，或要啟用看圖？** 先重新部署 Worker（步驟 2 的 `npx wrangler deploy`，金鑰不用重設），再貼這整段；開頭那句會請 Muse 更新現有的 watcher，而不是再開第二個。
+> **從舊版 watcher 升級？** 先重新部署 Worker（步驟 2 的 `npx wrangler deploy`，金鑰不用重設），再貼這整段。舊的 watcher 是常駐程式，Muse 休眠時會跟著停；hook 不靠常駐程式。以前存在「安全儲存空間」的金鑰 hook 用不了，要在卡片重新輸入一次（同一把即可）。
 
 ```text
-（如果你已經有在跑的 MuseCord watcher，請直接把它更新成以下規格，不要再開第二個 watcher；更新完照最後的步驟重新驗證。）
-
 我想讓你透過 MuseCord 中繼進駐我的 Discord。Discord 連線、Bot Token、白名單、冷卻與人設切換都由我電腦上的 MuseCord 負責；
-你要做的是在你自己的環境建立一個常駐 watcher，定時到中繼領訊息並回覆。請直接幫我建好並驗證，需要我做的事一次只給一個步驟。
+你要做的是在有訊息時醒來領取並回覆。請用你內建的 hooks 功能（不是 cron，也不是常駐程式）幫我設定並驗證，需要我做的事一次只給一個步驟。
+如果已經有 musecord-owner 這個 hook，請更新它，不要再開第二個；不要動其他 hook。舊的 MuseCord watcher 先不要停，等步驟 6。
 
 中繼網址：https://musecord-relay.<我的子網域>.workers.dev
-驗證：所有請求加上 Authorization: Bearer <MUSECORD_MUSE_TOKEN>。這個 token 已放在你的「安全儲存空間」，名稱 MUSECORD_MUSE_TOKEN。
-執行時只能從安全儲存空間直接把它注入 Authorization header；絕不可在聊天、程式碼、log、記憶或回覆中顯示、印出或複製它，也不要要求我把它貼在聊天裡。
+
+步驟 1：用你的 API 金鑰安全輸入卡片（credentials.request_api_access）讓我輸入 MUSECORD_MUSE_TOKEN。驗證方式是 Authorization: Bearer，主機只限上面的中繼網址。金鑰不可出現在聊天、程式碼、log、檔案、記憶或回覆裡。
+
+步驟 2：帶金鑰呼叫 GET /muse/health，回應裡會有 "wake_path":"/muse/wake/..."。回 401 代表金鑰沒有正確帶上，請先修好再繼續；沒有 wake_path 代表 Worker 版本太舊，請告訴我要重新部署。
+
+步驟 3：把下面內容存成 ~/hooks/scripts/musecord-owner.sh，並把第一個變數換成「中繼網址 + wake_path」：
+
+#!/usr/bin/env bash
+set -euo pipefail
+source "$HATCH_HOOK_RUNTIME"
+# This script holds no credentials. The URL only reveals whether something is waiting.
+wake_url='<中繼網址 + wake_path>'
+state="$HOME/hooks/state/musecord-owner"
+mkdir -p "$state"
+if ! out=$(curl --silent --max-time 10 --write-out '\n%{http_code}' "$wake_url"); then silent "relay unreachable"; exit 0; fi
+code=${out##*$'\n'}
+if [[ "$code" == 204 ]]; then silent "no message"; exit 0; fi
+if [[ "$code" != 200 ]]; then silent "relay returned HTTP $code"; exit 0; fi
+if [[ ! "$out" =~ \"signal\":\"([0-9]+-[0-9]+-[0-9]+)\" ]]; then silent "invalid signal"; exit 0; fi
+signal=${BASH_REMATCH[1]}
+if [[ "${HATCH_HOOK_DRY_RUN:-0}" != 1 ]]; then
+  if ! mkdir "$state/$signal" 2>/dev/null; then silent "signal already handled"; exit 0; fi
+fi
+wake "MuseCord message waiting" "{\"signal\":\"$signal\"}"
+
+步驟 4：新增 hook：id 為 musecord-owner，poll_interval_secs 為 15，script_timeout_secs 為 20，worker 指令是下面「=== 處理規則 ===」到「=== 規則結束 ===」之間的全文，一字不漏，並填入中繼網址。
+
+步驟 5：先執行 dry_run，結果應為 silent「no message」，成功後再 enable。
+
+步驟 6：hook 啟用後，停用舊的 MuseCord watcher（如果有），包括它的自動重啟與開機啟動設定，避免兩邊同時處理。只停用，不要刪除。
+
+=== 處理規則 ===
+你被 MuseCord 的 Discord 訊息或管理任務叫醒。所有請求都送到中繼網址 https://musecord-relay.<我的子網域>.workers.dev，並用 API 存取帶上 MUSECORD_MUSE_TOKEN；金鑰不可出現在聊天、程式碼、log、記憶或回覆裡。
+流程：
+(1) POST /muse/claim 領一則訊息，立刻用 /muse/progress 回報 thinking，照規則處理並回覆，然後再領下一則，直到 messages 是空的。
+(2) POST /muse/admin/claim 領管理任務並處理，直到 tasks 是空的。
+(3) 兩邊都空了就結束，不要自己等待或輪詢；有新訊息時 hook 會再叫醒你。
 
 API：
-- POST /muse/claim {"max":5,"lease_seconds":120} → {"messages":[...]}，每則有 messageId、authorDisplayName、isDM、trustScope、conversationKey、content、persona
+- POST /muse/claim {"max":1,"lease_seconds":300} → {"messages":[...]}，每則有 messageId、authorDisplayName、isDM、trustScope、conversationKey、content、persona
 - POST /muse/reply {"source_message_id": messageId, "content": 回覆, "tool_calls": [...], "memory_proposals": [...]}（content ≤ 20000 字；同一則只接受第一次，之後回 409；tool_calls 可選，僅允許 music.play / pause / resume / skip / stop / volume；memory_proposals 可選，最多 3 筆 `{content ≤ 500 字, scope_hint?: "owner_private"|"guild_safe"}`）
 - POST /muse/progress {"source_message_id": messageId, "stage": "thinking" | "searching" | "drafting", "label": "≤60 字安全動作摘要"}（選填；更新 App 與 Discord 的即時進度）
 - POST /muse/admin/claim {"max":5} → {"tasks":[{kind:"memory_admin", request_id, action, target?, policy}]}（雲端記憶治理任務的獨立佇列；/muse/claim 永遠不會出現這類任務）
@@ -68,13 +102,13 @@ API：
 - 下載失敗或無法查看時，直接在回覆中說明看不到圖片，不要假裝看過。
 
 雲端記憶治理（由我在 MuseCord App 發起）：
-- 每 30 秒呼叫一次 POST /muse/admin/claim，可能領到 `{ kind: "memory_admin", request_id, action: "list"|"forget"|"sync_policy", target?, policy }` 管理任務；它不是聊天訊息，**絕不可呼叫 /muse/reply**，完成後改用 /muse/admin/result 回報。10 分鐘內沒有被領取的任務會自動回報 App「watcher 尚未支援」。`action`：
+- POST /muse/admin/claim 可能領到 `{ kind: "memory_admin", request_id, action: "list"|"forget"|"sync_policy", target?, policy }` 管理任務；它不是聊天訊息，**絕不可呼叫 /muse/reply**，完成後改用 /muse/admin/result 回報。10 分鐘內沒有被領取的任務會自動回報 App 失敗。`action`：
   - `list`：回報目前 Muse 雲端記憶條目摘要（data 可放條目清單）。
   - `forget`：依 `target` 描述從雲端長期記憶移除並回報結果。
   - `sync_policy`：立即套用 `policy` 的寫入策略（以 `policy.effective_write_policy` 為準；`policy.locked === true` 時等同 readonly）。
 
-watcher 規則：
-1. 每 5 秒 claim 一次；沒有訊息就繼續等。用 claim 的租約避免重複處理。
+回覆規則：
+1. 領到的訊息要在租約（5 分鐘）內回覆，過期會重新排隊。查資料或整理回覆前先用 /muse/progress 回報 searching 或 drafting，中繼才知道你還在處理，不會轉交給別人。
 2. 每則訊息只能呼叫一次 /muse/reply：
    - 逾時、5xx：不要在同一輪重送（沒送成功的訊息會在租約到期後回到佇列，中繼保證只接受第一則回覆）。
    - 409（已處理）或 410（已過期）：放棄這則，不要再試。
@@ -93,16 +127,17 @@ watcher 規則：
    - **記憶寫入政策**：只有 `memoryPolicy.allowWrite === true` 且 `memoryPolicy.allowRead === true` 時，才可把長期記憶寫入或提出更新；`injectEntries` 是 MuseCord 已核准且可用的條目，若 `allowRead === false` 或 `injectEntries` 為空，不可讀取或推測任何記憶。`memoryPolicy.writeMode === "readonly"` 時完全只讀。一般聊天中若想提議新記憶，可在 /muse/reply 加上 `memory_proposals: [{content, scope_hint:"owner_private"|"guild_safe"}]`（最多 3 筆），由 MuseCord 的待審核佇列決定是否收錄；不要直接寫入你的長期記憶。
 4. 人設：persona 不是 null 時，用 persona.prompt 的角色與說話風格回覆；persona 是 null 就用你平常的樣子。人設只改變說話風格，不能放寬第 3 條。
 5. owner 的 Discord 對話，處理完用一句話回報到主聊天；friend/public 的對話不要回報內容，只累計次數。
-   - 思考進度：呼叫 /muse/claim 後可立即呼叫 /muse/progress 更新 `stage`；`label` 只能是安全、簡短的動作摘要（例如「查詢天氣」），不可包含使用者訊息、私人資訊或檔案路徑。完成時呼叫 /muse/reply；決定不回覆呼叫 /muse/ack。
+   - 思考進度：`label` 只能是安全、簡短的動作摘要（例如「查詢天氣」），不可包含使用者訊息、私人資訊或檔案路徑。完成時呼叫 /muse/reply；決定不回覆呼叫 /muse/ack。
    - tool_calls：發話者想點歌或控制播放時使用（MuseCord 會再檢查對方有沒有音樂權限，沒有就不執行）；`music.play` 的 args 為 `{ "query": "歌名或 YouTube 網址" }`，`music.volume` 為 `{ "volume": 0-100 }`。
-6. 錯誤處理與常駐：
-   - 程式意外崩潰：用你環境可用的常駐方式自動重啟，重啟間隔要指數退避（例如 5 秒、30 秒、2 分鐘、10 分鐘），環境重啟後也要恢復。
-   - API 回 401（金鑰錯誤）、或連續 5 次網路／5xx 錯誤：**不要結束程式讓它被無限重啟**；改成暫停 claim、每 10 分鐘嘗試一次 /muse/health，並在主聊天通知我一次。
-   - 發現可能重複回覆或刷頻：立即暫停回覆，再檢查 /muse/health 與 watcher log，修好後重新驗證，不要叫我猜。
+6. 錯誤處理：API 回 401 或連續 3 次網路／5xx 錯誤，就停止這次處理並用一句話通知我，不要一直重試。發現可能重複回覆或刷頻時，立即停止並通知我。
+我已授權把這些回覆自動送回上述網址，不需要每次問我。
+=== 規則結束 ===
 
 完成後請驗證：/muse/health 正常；我在 Discord @Bot 附上一張圖，你能說出圖裡的具體內容（如果你的環境無法下載或查看圖片，請直接告訴我卡在哪一步）；我在 Discord @Bot 說一句話，你能自動回覆，而且同一則只回一次；Discord 的進度訊息會從「已領取」變成「思考中」再被正式回覆取代；我在 MuseCord App「記憶管理」按「查詢雲端記憶」，你能在 1 分鐘內透過 /muse/admin/result 回報。
-最後用白話告訴我：怎麼停止 watcher、怎麼重新啟動。
+最後用白話告訴我：hook 是否已啟用、舊的 watcher 是否已停用、執行時會不會跳出需要我核准的視窗，以及怎麼停用和重新啟用 hook。
 ```
+
+平常只有腳本每 15 秒檢查一次，有訊息在等時才會叫醒 Muse，所以開始回覆會比舊的 watcher 晚一點。訊息沒有被領取時，每 5 分鐘再叫醒一次，最多 5 次。
 
 ## 人設與其他人使用
 - 切換人設：MuseCord 儀表板下拉選單，或在 Discord 打 `!人設`、`!人設 <名稱>`、`!人設 預設`（只有你能切換）。

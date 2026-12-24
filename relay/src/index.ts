@@ -21,6 +21,7 @@ export class RelayHub extends DurableObject<Env> {
         case 'daemon.ack': return this.hub.daemonAck(body);
         case 'daemon.admin': return this.hub.daemonAdmin(body);
         case 'health': return this.hub.health();
+        case 'muse.wake': return this.hub.museWake();
         case 'muse.claim': return this.hub.museClaim(body);
         case 'muse.reply': return this.hub.museReply(body);
         case 'muse.typing': return this.hub.museTyping(body);

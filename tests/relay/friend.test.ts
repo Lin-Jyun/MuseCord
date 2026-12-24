@@ -338,12 +338,13 @@ test('router friend wake: the path comes from /friend/health, needs no token, an
   assert.equal((await get(wake_path, env, 'POST')).status, 404);
 });
 
-test('friend: the Owner’s Muse stopped polling for over a minute → no point in waiting', () => {
+test('friend: the Owner’s Muse has been silent for over 5 minutes → no point in waiting', () => {
   const s = setup();
+  const long = { fallback: { wait_seconds: 480, daily_limit: 20 } };
   s.muse();
-  s.sleep(MIN - 1);
-  s.hub.daemonInbox({ messages: [msg(ID)] });
-  assert.equal(s.hub.friendWake().signal, null, 'quiet for less than a minute: could still be there');
+  s.sleep(5 * MIN - 1);
+  s.hub.daemonInbox({ messages: [msg(ID, long)] });
+  assert.equal(s.hub.friendWake().signal, null, 'hooks can pause for minutes: could still be there');
   s.sleep(2);
   assert.ok(s.hub.friendWake().signal);
   assert.equal(s.friend().length, 1);
@@ -353,12 +354,23 @@ test('friend: the Owner’s Muse stopped polling for over a minute → no point 
 
 test('friend: silence while the Owner’s Muse holds the message is work, not absence', () => {
   const s = setup();
-  s.hub.daemonInbox({ messages: [msg(ID)] });
-  s.muse({ lease_seconds: 120 });
-  s.sleep(119_000);
+  s.hub.daemonInbox({ messages: [msg(ID, { fallback: { wait_seconds: 480, daily_limit: 20 } })] });
+  s.muse({ lease_seconds: 360 });
+  s.sleep(359_000);
   assert.equal(s.friend().length, 0);
   s.sleep(2_000);
-  assert.equal(s.friend().length, 1, 'lease lapsed and still nobody there');
+  assert.equal(s.friend().length, 1, 'lease lapsed, never reported any progress and still nobody there');
+});
+
+test('friend: once the Owner’s Muse reported progress, silence alone never hands the message over', () => {
+  const s = setup();
+  s.hub.daemonInbox({ messages: [msg(ID, { fallback: { wait_seconds: 480, daily_limit: 20 } })] });
+  s.muse({ lease_seconds: 120 });
+  s.hub.museProgress({ source_message_id: ID, stage: 'drafting' });
+  s.sleep(8 * MIN - 1);
+  assert.equal(s.hub.friendWake().signal, null);
+  s.sleep(1);
+  assert.ok(s.hub.friendWake().signal, 'the normal wait still applies');
 });
 
 test('friend: a Muse that was never connected is not "offline"; the normal wait applies', () => {
@@ -368,4 +380,15 @@ test('friend: a Muse that was never connected is not "offline"; the normal wait 
   assert.equal(s.friend().length, 0);
   s.sleep(MIN);
   assert.equal(s.friend().length, 1);
+});
+
+test('friend: a v0.5.0 fallback table without progress_at is migrated in place', () => {
+  const sql = memSql();
+  new Hub(sql);
+  sql.exec('ALTER TABLE fallback DROP COLUMN progress_at');
+  const hub = new Hub(sql);
+  hub.daemonInbox({ messages: [msg(ID)] });
+  hub.museClaim({});
+  hub.museProgress({ source_message_id: ID, stage: 'drafting' });
+  assert.equal(hub.friendWake().signal, null);
 });

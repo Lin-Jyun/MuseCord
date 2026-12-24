@@ -5,6 +5,8 @@
  *  daemon ◀─GET /daemon/outbox─── outbox ◀─POST /muse/reply, /muse/progress── Muse
  *                                 outbox ◀─POST /friend/reply── friend's Muse (only after the wait)
  *
+ * Both Muses are woken by a hook script polling GET /muse/wake/… or /friend/wake/….
+ *
  * Only the first reply per source message is accepted (409 afterwards). Trusted message content
  * lives here only until it is handled, and never longer than 24 hours.
  *
@@ -49,8 +51,14 @@ export const LIMITS = {
   collabWindowMs: 300_000,
   /** The friend's hook polls every 15 s; silent for this long means offline. */
   friendOnlineMs: 120_000,
-  /** The Owner's watcher polls every 5 s; silent for this long means asleep, so nobody waits for it. */
-  museOnlineMs: 60_000,
+  /**
+   * The Owner's hook polls every 15 s, but hooks have been seen pausing for almost 3 minutes. Silent
+   * for this long means asleep, so nobody waits for it.
+   */
+  museOnlineMs: 300_000,
+  /** Wake the Owner's Muse again for a message it did not claim: this often, at most this many times. */
+  museRewakeMs: 300_000,
+  museRewakes: 5,
   friendDailyMax: 100,
 };
 
@@ -269,8 +277,11 @@ function mergeRequest(m: Record<string, unknown>, id: string, answer: string): R
   };
 }
 
-/** SQL on `fallback` rows: the Owner's Muse is not in the middle of answering this one. Binds: now. */
-const NOT_LEASED = `source_message_id NOT IN (SELECT source_message_id FROM inbox WHERE status = 'claimed' AND claim_until >= ?)`;
+/**
+ * SQL on `fallback` rows: nothing shows the Owner's Muse working on this one. After a progress report
+ * only the normal wait applies, because a busy model may stay silent for minutes. Binds: now.
+ */
+const NOT_WORKING = `progress_at IS NULL AND source_message_id NOT IN (SELECT source_message_id FROM inbox WHERE status = 'claimed' AND claim_until >= ?)`;
 
 export class HubError extends Error {
   readonly status: number;
@@ -338,9 +349,10 @@ export class Hub {
       claim_until INTEGER,
       created_at INTEGER NOT NULL,
       mode TEXT,                     -- 'collab' = asked first, answers get merged; otherwise a backup
-      answered_at INTEGER            -- collab: when the friend's Muse answered
+      answered_at INTEGER,           -- collab: when the friend's Muse answered
+      progress_at INTEGER            -- last sign that the Owner's Muse is working on it
     )`);
-    for (const col of ['mode TEXT', 'answered_at INTEGER']) {
+    for (const col of ['mode TEXT', 'answered_at INTEGER', 'progress_at INTEGER']) {
       try {
         sql.exec(`SELECT ${col.split(' ')[0]} FROM fallback LIMIT 0`).toArray();
       } catch {
@@ -481,8 +493,8 @@ export class Hub {
     // Past the first claim it therefore proves nothing; "searching" and "drafting" always count.
     if (stage === 'thinking' && this.rows(`SELECT 1 FROM inbox WHERE source_message_id = ? AND attempts > 1`, id).length > 0) return;
     this.sql.exec(
-      `UPDATE fallback SET available_at = MAX(available_at, MIN(? + wait_ms, COALESCE(answered_at, created_at) + ?)) WHERE source_message_id = ? AND status IN ('waiting','answered')`,
-      this.now(), LIMITS.fallbackCapMs, id,
+      `UPDATE fallback SET available_at = MAX(available_at, MIN(? + wait_ms, COALESCE(answered_at, created_at) + ?)), progress_at = ? WHERE source_message_id = ? AND status IN ('waiting','answered')`,
+      this.now(), LIMITS.fallbackCapMs, this.now(), id,
     );
   }
 
@@ -496,7 +508,7 @@ export class Hub {
   /** The friend's Muse never answered within its window, or never came for a message the Owner's Muse gave up on. */
   private expireFriend(t: number): void {
     const unmerged = this.rows(
-      `SELECT source_message_id FROM fallback WHERE status = 'answered' AND (available_at < ? OR (? AND ${NOT_LEASED}))`,
+      `SELECT source_message_id FROM fallback WHERE status = 'answered' AND (available_at < ? OR (? AND ${NOT_WORKING}))`,
       t, this.museAsleep(t) ? 1 : 0, t,
     );
     for (const r of unmerged) {
@@ -544,7 +556,7 @@ export class Hub {
   private friendReady(t: number, max: number): Record<string, unknown>[] {
     const rows = this.rows(
       `SELECT source_message_id, payload, daily_limit, offered_at, claim_until FROM fallback
-       WHERE (status = 'waiting' AND (available_at <= ? OR (? AND ${NOT_LEASED}))) OR (status = 'claimed' AND claim_until < ?)
+       WHERE (status = 'waiting' AND (available_at <= ? OR (? AND ${NOT_WORKING}))) OR (status = 'claimed' AND claim_until < ?)
        ORDER BY offered_at IS NULL, created_at LIMIT ?`,
       t, this.museAsleep(t) ? 1 : 0, t, t, max,
     );
@@ -777,14 +789,28 @@ export class Hub {
     this.sql.exec(`INSERT INTO meta (k, v) VALUES ('muse_last_seen', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, String(this.now()));
   }
 
-  /** Lease up to `max` pending messages. Expired leases return to pending; after 5 attempts a message expires. */
-  museClaim(body: unknown): { messages: unknown[] } {
-    const b = (body ?? {}) as { max?: unknown; lease_seconds?: unknown };
-    const max = Math.min(Math.max(1, Number.isInteger(b.max) ? (b.max as number) : 5), LIMITS.claimMax);
-    const lease = Math.min(Math.max(LIMITS.leaseMin, Number.isInteger(b.lease_seconds) ? (b.lease_seconds as number) : 120), LIMITS.leaseMax);
+  /**
+   * Polled by a hook script without credentials, so the Owner's model only wakes up when needed.
+   * The signal changes when a lease lapsed, and every few minutes while nobody claims the message.
+   * Newest first: a message nobody claims must not hide the ones after it.
+   */
+  museWake(): { signal: string | null } {
     this.cleanup();
-    const t = this.now();
     this.touchMuse();
+    const t = this.now();
+    this.releaseLapsed(t);
+    const r = this.rows(
+      `SELECT source_message_id AS ref, attempts, created_at FROM inbox WHERE status = 'pending'
+       UNION ALL SELECT CAST(created_at AS TEXT), attempts, created_at FROM admin_queue WHERE status = 'pending'
+       ORDER BY created_at DESC LIMIT 1`,
+    )[0];
+    if (!r) return { signal: null };
+    const rewake = Math.min(Math.floor((t - Number(r.created_at)) / LIMITS.museRewakeMs), LIMITS.museRewakes);
+    return { signal: `${r.ref}-${r.attempts}-${rewake}` };
+  }
+
+  /** Lapsed leases return to pending; after 5 attempts a message expires. */
+  private releaseLapsed(t: number): void {
     const newlyExpired = this.rows(
       `SELECT source_message_id FROM inbox WHERE status = 'claimed' AND claim_until < ? AND attempts >= ?`,
       t, LIMITS.maxAttempts,
@@ -800,6 +826,17 @@ export class Hub {
       else this.emitExpired(id);
     }
     this.sql.exec(`UPDATE inbox SET status = 'pending', claim_until = NULL WHERE status = 'claimed' AND claim_until < ?`, t);
+  }
+
+  /** Lease up to `max` pending messages. */
+  museClaim(body: unknown): { messages: unknown[] } {
+    const b = (body ?? {}) as { max?: unknown; lease_seconds?: unknown };
+    const max = Math.min(Math.max(1, Number.isInteger(b.max) ? (b.max as number) : 5), LIMITS.claimMax);
+    const lease = Math.min(Math.max(LIMITS.leaseMin, Number.isInteger(b.lease_seconds) ? (b.lease_seconds as number) : 120), LIMITS.leaseMax);
+    this.cleanup();
+    const t = this.now();
+    this.touchMuse();
+    this.releaseLapsed(t);
     const rows = this.rows(`SELECT source_message_id, payload, attempts FROM inbox WHERE status = 'pending' ORDER BY created_at LIMIT ?`, max);
     for (const r of rows) {
       const id = String(r.source_message_id);
