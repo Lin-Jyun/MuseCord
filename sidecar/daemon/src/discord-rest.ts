@@ -8,6 +8,10 @@ export type SendOutcome =
   | { kind: 'failed'; status: number | null; code: string }
   | { kind: 'unknown'; status: number | null; code: string };
 
+export type OpenDmOutcome =
+  | { kind: 'ok'; channelId: string }
+  | { kind: 'failed' | 'unknown'; status: number | null; code: string };
+
 export type DeleteOutcome =
   | { ok: true; status: number; notFound: boolean }
   | { ok: false; status: number | null; code: string };
@@ -18,6 +22,8 @@ export interface RestOptions {
   fetchImpl?: typeof fetch;
   baseUrl?: string;
   timeoutMs?: number;
+  /** Uploads carry up to 20 MB. */
+  fileTimeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
   max429Waits?: number;
 }
@@ -45,6 +51,7 @@ export class DiscordRest {
       fetchImpl: opts.fetchImpl ?? fetch,
       baseUrl: opts.baseUrl ?? DISCORD_API,
       timeoutMs: opts.timeoutMs ?? 15_000,
+      fileTimeoutMs: opts.fileTimeoutMs ?? 120_000,
       sleep: opts.sleep ?? defaultSleep,
       max429Waits: opts.max429Waits ?? 5,
       getToken: opts.getToken,
@@ -52,10 +59,10 @@ export class DiscordRest {
     };
   }
 
-  private headers(): Record<string, string> {
+  private headers(contentType: string | null = 'application/json'): Record<string, string> {
     const token = this.o.getToken();
     if (!token) throw new TokenRejectedError('missing token');
-    return { Authorization: `Bot ${token}`, 'User-Agent': USER_AGENT, 'Content-Type': 'application/json' };
+    return { Authorization: `Bot ${token}`, 'User-Agent': USER_AGENT, ...(contentType ? { 'Content-Type': contentType } : {}) };
   }
 
   /**
@@ -73,14 +80,48 @@ export class DiscordRest {
       allowed_mentions: { parse: [], replied_user: msg.mentionRepliedUser ?? true },
       ...(msg.replyToMessageId ? { message_reference: { message_id: msg.replyToMessageId, fail_if_not_exists: false } } : {}),
     });
+    return this.post(`/channels/${channelId}/messages`, body);
+  }
+
+  /**
+   * POST one message with files, under the same no-retry rule: all of them arrive, or none.
+   * `stillWanted` is asked again after every 429 wait; false ends in `failed` / `cancelled`.
+   */
+  async createFileMessage(
+    channelId: string,
+    msg: { content: string; nonce: string; replyToMessageId?: string; files: Array<{ name: string; data: Uint8Array }> },
+    stillWanted?: () => boolean,
+  ): Promise<SendOutcome> {
+    const form = new FormData();
+    form.set('payload_json', JSON.stringify({
+      content: msg.content,
+      nonce: msg.nonce,
+      enforce_nonce: true,
+      allowed_mentions: { parse: [], ...(msg.replyToMessageId ? { replied_user: true } : {}) },
+      ...(msg.replyToMessageId ? { message_reference: { message_id: msg.replyToMessageId, fail_if_not_exists: false } } : {}),
+      attachments: msg.files.map((f, id) => ({ id, filename: f.name })),
+    }));
+    msg.files.forEach((f, n) => form.set(`files[${n}]`, new Blob([f.data as BlobPart]), f.name));
+    return this.post(`/channels/${channelId}/messages`, form, stillWanted);
+  }
+
+  /** The DM channel with this user. Opening one sends nothing, so callers may try again. */
+  async openDm(userId: string): Promise<OpenDmOutcome> {
+    const r = await this.post('/users/@me/channels', JSON.stringify({ recipient_id: userId }));
+    return r.kind === 'sent' ? { kind: 'ok', channelId: r.id } : r;
+  }
+
+  /** POST that creates something with an `id`. FormData gets its content type (boundary) from fetch. */
+  private async post(path: string, body: string | FormData, stillWanted?: () => boolean): Promise<SendOutcome> {
+    const upload = typeof body !== 'string';
     for (let attempt = 0; ; attempt++) {
       let res: Response;
       try {
-        res = await this.o.fetchImpl(`${this.o.baseUrl}/channels/${channelId}/messages`, {
+        res = await this.o.fetchImpl(`${this.o.baseUrl}${path}`, {
           method: 'POST',
-          headers: this.headers(),
+          headers: this.headers(upload ? null : undefined),
           body,
-          signal: AbortSignal.timeout(this.o.timeoutMs),
+          signal: AbortSignal.timeout(upload ? this.o.fileTimeoutMs : this.o.timeoutMs),
           redirect: 'error',
         });
       } catch (err) {
@@ -92,8 +133,9 @@ export class DiscordRest {
       if (res.status === 429) {
         if (attempt >= this.o.max429Waits) return { kind: 'failed', status: 429, code: 'rate_limited' };
         const wait = await readRetryAfter(res);
-        this.o.logger.warn(`Discord 429，等待 ${wait}ms 後繼續`, { channelId });
+        this.o.logger.warn(`Discord 429，等待 ${wait}ms 後繼續`, { path });
         await this.o.sleep(wait);
+        if (stillWanted && !stillWanted()) return { kind: 'failed', status: 429, code: 'cancelled' };
         continue;
       }
       if (res.status >= 200 && res.status < 300) {

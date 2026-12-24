@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { api } from "../api";
-import type { AuditRecord, ReplyStatus } from "../types";
+import { deliveryErrorLabel } from "../deliveryErrors";
+import type { AuditRecord, FileDeliveryRecord, FileDeliveryStatus, ReplyStatus } from "../types";
 
 interface AuditLogPageProps {
   initialFilter?: ReplyStatus | "all";
@@ -24,6 +25,22 @@ function statusBadge(status: ReplyStatus): { label: string; className: string } 
     case "blocked_privacy":
       return { label: "已因隱私攔截", className: "badge-warn" };
   }
+}
+
+const DELIVERY_STATUS: Record<FileDeliveryStatus, { label: string; className: string }> = {
+  queued: { label: "等待傳送", className: "badge-info" },
+  sending: { label: "傳送中", className: "badge-info" },
+  sent: { label: "已送出", className: "badge-ok" },
+  failed: { label: "已失敗", className: "badge-err" },
+  unknown: { label: "狀態不明", className: "badge-warn" },
+  blocked: { label: "已因隱私攔截", className: "badge-warn" },
+  declined: { label: "已取消", className: "badge-neutral" },
+};
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function formatTime(iso: string): string {
@@ -49,6 +66,7 @@ export function AuditLogPage({
   const [statusFilter, setStatusFilter] = useState<ReplyStatus | "all">(initialFilter);
   const [limit, setLimit] = useState<number>(100);
   const [records, setRecords] = useState<AuditRecord[]>([]);
+  const [deliveries, setDeliveries] = useState<FileDeliveryRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [retryTarget, setRetryTarget] = useState<AuditRecord | null>(null);
@@ -66,6 +84,7 @@ export function AuditLogPage({
         status: statusFilter === "all" ? undefined : statusFilter,
       });
       setRecords(res.records);
+      setDeliveries(res.file_deliveries ?? []);
     } catch (err) {
       onToast("error", "讀取紀錄失敗", String(err));
     } finally {
@@ -275,6 +294,58 @@ export function AuditLogPage({
           </tbody>
         </table>
       </div>
+
+      {deliveries.length > 0 && (
+        <div
+          tabIndex={0}
+          role="region"
+          aria-labelledby="delivery-table-caption"
+          className="table-wrapper delivery-wrapper"
+        >
+          <table className="audit-table delivery-table">
+            <caption id="delivery-table-caption">
+              檔案傳送紀錄（共 {deliveries.length} 筆，不受上方狀態篩選影響）
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">時間</th>
+                <th scope="col">狀態</th>
+                <th scope="col">檔案數</th>
+                <th scope="col">大小</th>
+                <th scope="col">錯誤碼</th>
+              </tr>
+            </thead>
+            <tbody>
+              {deliveries.map((d) => {
+                const badge = DELIVERY_STATUS[d.status] ?? { label: d.status, className: "badge-neutral" };
+                const reason = d.error_code ? deliveryErrorLabel(d.error_code) : null;
+                return (
+                  <tr key={d.source_message_id}>
+                    <th scope="row" className="mono">
+                      {formatTime(d.updated_at)}
+                    </th>
+                    <td>
+                      <span className={`badge ${badge.className}`}>{badge.label}</span>
+                    </td>
+                    <td className="mono">{d.file_count}</td>
+                    <td className="mono">{formatSize(d.total_bytes)}</td>
+                    <td>
+                      {d.error_code ? (
+                        <span>
+                          {reason && `${reason} `}
+                          <span className="mono">{reason ? `(${d.error_code})` : d.error_code}</span>
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <dialog
         ref={dialogRef}

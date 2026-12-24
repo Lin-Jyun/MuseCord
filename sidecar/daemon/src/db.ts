@@ -41,6 +41,29 @@ export interface AuditRecord {
   duration_ms: number | null;
 }
 
+export type FileDeliveryStatus = 'queued' | 'sending' | 'sent' | 'failed' | 'unknown' | 'blocked' | 'declined';
+
+/** What the log page shows: metadata only. */
+export interface FileDeliveryRecord {
+  source_message_id: string;
+  status: FileDeliveryStatus;
+  file_count: number;
+  total_bytes: number;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FileDeliveryRow extends FileDeliveryRecord {
+  author_id: string;
+  nonce: string;
+  /** Muse's text and the file list (JSON); both are NULL once the delivery is finished. */
+  content: string | null;
+  files: string | null;
+  /** The progress message to turn into the result; cleared once that has happened, or can no longer be tried safely. */
+  placeholder_message_id: string | null;
+}
+
 export interface GatewayState {
   session_id: string | null;
   resume_gateway_url: string | null;
@@ -118,6 +141,20 @@ CREATE TABLE IF NOT EXISTS music_tool_call_executions (
   executed_at TEXT NOT NULL,
   PRIMARY KEY (source_message_id, tool_call_index)
 );
+CREATE TABLE IF NOT EXISTS file_deliveries (
+  source_message_id TEXT PRIMARY KEY,
+  author_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  content TEXT,
+  files TEXT,
+  file_count INTEGER NOT NULL,
+  total_bytes INTEGER NOT NULL,
+  placeholder_message_id TEXT,
+  error_code TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 const now = () => new Date().toISOString();
@@ -138,6 +175,23 @@ function toReply(r: Row): ReplyRecord {
     created_at: String(r.created_at),
     updated_at: String(r.updated_at),
     sent_at: (r.sent_at as string | null) ?? null,
+  };
+}
+
+function toFileDelivery(r: Row): FileDeliveryRow {
+  return {
+    source_message_id: String(r.source_message_id),
+    author_id: String(r.author_id),
+    status: r.status as FileDeliveryStatus,
+    nonce: String(r.nonce),
+    content: (r.content as string | null) ?? null,
+    files: (r.files as string | null) ?? null,
+    file_count: Number(r.file_count),
+    total_bytes: Number(r.total_bytes),
+    placeholder_message_id: (r.placeholder_message_id as string | null) ?? null,
+    error_code: (r.error_code as string | null) ?? null,
+    created_at: String(r.created_at),
+    updated_at: String(r.updated_at),
   };
 }
 
@@ -377,6 +431,78 @@ export class Store {
     return out;
   }
 
+  // ---------- file deliveries ----------
+  /** Returns false if this message already has a delivery (the relay repeats items until acknowledged). */
+  insertFileDelivery(rec: Omit<FileDeliveryRow, 'created_at' | 'updated_at'>): boolean {
+    const ts = now();
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO file_deliveries
+         (source_message_id, author_id, status, nonce, content, files, file_count, total_bytes, placeholder_message_id, error_code, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.source_message_id, rec.author_id, rec.status, rec.nonce, rec.content, rec.files,
+        rec.file_count, rec.total_bytes, rec.placeholder_message_id, rec.error_code, ts, ts,
+      );
+    return Number(res.changes) === 1;
+  }
+
+  getFileDelivery(sourceId: string): FileDeliveryRow | null {
+    const r = this.db.prepare('SELECT * FROM file_deliveries WHERE source_message_id = ?').get(sourceId) as Row | undefined;
+    return r ? toFileDelivery(r) : null;
+  }
+
+  fileDeliveriesIn(status: 'queued' | 'sending'): FileDeliveryRow[] {
+    return (this.db.prepare('SELECT * FROM file_deliveries WHERE status = ? ORDER BY created_at').all(status) as Row[]).map(toFileDelivery);
+  }
+
+  /** Finished, but the asking message was not updated before the app closed. */
+  fileDeliveriesToReport(): FileDeliveryRow[] {
+    return (this.db
+      .prepare(`SELECT * FROM file_deliveries WHERE placeholder_message_id IS NOT NULL AND status NOT IN ('queued','sending')`)
+      .all() as Row[]).map(toFileDelivery);
+  }
+
+  /** Write-ahead: must be durable BEFORE the Discord POST is issued. */
+  markFileSending(sourceId: string): void {
+    this.db.prepare(`UPDATE file_deliveries SET status='sending', updated_at=? WHERE source_message_id=?`).run(now(), sourceId);
+  }
+
+  /** Final state: Muse's text and the file names are dropped. */
+  settleFileDelivery(sourceId: string, status: Exclude<FileDeliveryStatus, 'queued' | 'sending'>, errorCode: string | null): void {
+    this.db
+      .prepare('UPDATE file_deliveries SET status=?, error_code=?, content=NULL, files=NULL, updated_at=? WHERE source_message_id=?')
+      .run(status, errorCode, now(), sourceId);
+  }
+
+  /** Deliberately leaves `updated_at` alone: it is when the delivery ended. */
+  setFilePlaceholder(sourceId: string, messageId: string | null): void {
+    this.db.prepare('UPDATE file_deliveries SET placeholder_message_id = ? WHERE source_message_id = ?').run(messageId, sourceId);
+  }
+
+  fileDeliveriesPending(): number {
+    return Number((this.db.prepare(`SELECT COUNT(*) AS n FROM file_deliveries WHERE status IN ('queued','sending')`).get() as Row).n);
+  }
+
+  listFileDeliveries(limit: number): FileDeliveryRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT source_message_id, status, file_count, total_bytes, error_code, created_at, updated_at
+         FROM file_deliveries ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(limit) as Row[];
+    return rows.map((r) => ({
+      source_message_id: String(r.source_message_id),
+      status: r.status as FileDeliveryStatus,
+      file_count: Number(r.file_count),
+      total_bytes: Number(r.total_bytes),
+      error_code: (r.error_code as string | null) ?? null,
+      created_at: String(r.created_at),
+      updated_at: String(r.updated_at),
+    }));
+  }
+
   // ---------- relay queue ----------
   relayEnqueue(sourceId: string, payload: string): void {
     this.db.prepare('INSERT OR IGNORE INTO relay_queue (source_message_id, payload, created_at) VALUES (?, ?, ?)').run(sourceId, payload, now());
@@ -483,6 +609,7 @@ export class Store {
     this.db.prepare('DELETE FROM inbound_messages WHERE received_at < ?').run(cutoff);
     this.db.prepare(`DELETE FROM reply_records WHERE updated_at < ? AND status IN ('sent','failed','blocked_privacy')`).run(cutoff);
     this.db.prepare('DELETE FROM music_tool_call_executions WHERE executed_at < ?').run(cutoff);
+    this.db.prepare(`DELETE FROM file_deliveries WHERE updated_at < ? AND status NOT IN ('queued','sending')`).run(cutoff);
     // Messages Muse never picked up within a day are not worth delivering late.
     this.db.prepare('DELETE FROM relay_queue WHERE created_at < ?').run(new Date(Date.now() - 86_400_000).toISOString());
   }

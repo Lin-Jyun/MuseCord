@@ -94,7 +94,8 @@ export interface Config {
   personas: Persona[];
   active_persona_id: string | null;
   announce_on_switch: boolean;
-  relay: { url: string | null; poll_interval_ms: number; fallback: FallbackConfig };
+  /** `files`: Muse may send files to the Owner's DM. */
+  relay: { url: string | null; poll_interval_ms: number; fallback: FallbackConfig; files: { enabled: boolean } };
   access: AccessConfig;
   privacy: PrivacyConfig;
   memory: MemoryConfig;
@@ -127,6 +128,7 @@ export const DEFAULT_CONFIG: Config = {
     url: null,
     poll_interval_ms: 3000,
     fallback: { enabled: false, friend_name: '朋友', allow_dm: false, collab_guests: false, wait_seconds: 180, daily_limit: 20 },
+    files: { enabled: false },
   },
   access: {
     friends: { enabled: false, user_ids: [] },
@@ -213,6 +215,7 @@ export function mergeConfig(base: Config, patch: unknown): Config {
   const muse = sub(p.muse, 'muse');
   const relay = sub(p.relay, 'relay');
   const fallback = pickTrimmed(sub(relay.fallback, 'relay.fallback'), 'friend_name');
+  const files = sub(relay.files, 'relay.files');
   const access = sub(p.access, 'access');
   const friends = sub(access.friends, 'access.friends');
   const pub = sub(access.public_channels, 'access.public_channels');
@@ -253,7 +256,7 @@ export function mergeConfig(base: Config, patch: unknown): Config {
     personas: base.personas,
     active_persona_id: 'active_persona_id' in p ? (p.active_persona_id as string | null) : base.active_persona_id,
     announce_on_switch: 'announce_on_switch' in p ? (p.announce_on_switch as boolean) : base.announce_on_switch,
-    relay: { ...pick(base.relay, relay), fallback: pick(base.relay.fallback, fallback) },
+    relay: { ...pick(base.relay, relay), fallback: pick(base.relay.fallback, fallback), files: pick(base.relay.files, files) },
     access: {
       ...pick(base.access, access),
       friends: pick(base.access.friends, friends),
@@ -336,6 +339,7 @@ export function validateConfig(c: Config): void {
   }
   if (!isInt(fb.wait_seconds, 60, 480)) throw new ConfigError('代答等待時間必須介於 60–480 秒');
   if (!isInt(fb.daily_limit, 1, 100)) throw new ConfigError('每日代答上限必須介於 1–100');
+  if (typeof c.relay.files.enabled !== 'boolean') throw new ConfigError('傳送檔案開關必須是布林值');
   if (m.kind === 'relay' && !c.relay.url) throw new ConfigError('使用 Muse 中繼模式時必須填寫 Worker 網址');
 
   const a = c.access;

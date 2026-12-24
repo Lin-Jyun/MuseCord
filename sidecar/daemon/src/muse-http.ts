@@ -34,6 +34,8 @@ export interface MuseInboundMessage {
   fallback?: { wait_seconds: number; daily_limit: number };
   /** Relay only: `!協作` — ask the friend's Muse first, then let the Owner's Muse merge both answers. */
   collab?: { wait_seconds: number; daily_limit: number };
+  /** Relay only: Muse may answer this one with files. `extensions: null` = any type. */
+  fileDelivery?: { max_files: number; max_total_bytes: number; extensions: null; work_minutes: number };
 }
 
 export type MusicToolName = 'music.play' | 'music.pause' | 'music.resume' | 'music.skip' | 'music.stop' | 'music.volume';

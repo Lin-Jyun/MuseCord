@@ -23,6 +23,7 @@ import {
 import { api, isTauriRuntime } from "../api";
 import { copyTextToClipboard } from "../clipboard";
 import { AutostartCard } from "./AutostartCard";
+import { FileDeliveryCard } from "./FileDeliveryCard";
 import { FriendFallbackCard } from "./FriendFallbackCard";
 import {
   resolveAllowedGuildIds,
@@ -1681,6 +1682,8 @@ export function SettingsPage({
       </form>
 
       <FriendFallbackCard config={config} status={status} onConfigUpdated={onConfigUpdated} onToast={onToast} />
+
+      <FileDeliveryCard config={config} status={status} onConfigUpdated={onConfigUpdated} onToast={onToast} />
 
       <form
         className="card form-stack"

@@ -4,6 +4,10 @@ compatibility_date = "2026-12-01"
 workers_dev = true
 preview_urls = false   # no extra public URLs for older versions
 
+# Workers Logs would store request URLs, which contain the names of uploaded files.
+[observability]
+enabled = false
+
 [[durable_objects.bindings]]
 name = "HUB"
 class_name = "RelayHub"

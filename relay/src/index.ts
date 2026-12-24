@@ -1,10 +1,29 @@
 // Cloudflare Worker entry: wires the HTTP router to one SQLite-backed Durable Object.
 import { DurableObject } from 'cloudflare:workers';
+import { openStored, storeUpload, type Hasher, type StoredFile } from './files.ts';
 import { Hub, HubError, type SqlLike } from './hub.ts';
 import { handle, type RouterEnv } from './router.ts';
 
 interface Env extends RouterEnv {
   HUB: DurableObjectNamespace<RelayHub>;
+}
+
+/** RPC drops the error class; carry the status in the message. */
+function forRpc(err: unknown): unknown {
+  return err instanceof HubError ? new Error(`${err.status}|${err.message}`) : err;
+}
+
+/** SHA-256 over a stream, computed by the runtime (crypto.subtle would need the whole file at once). */
+function streamHasher(): Hasher {
+  const stream = new crypto.DigestStream('SHA-256');
+  const writer = stream.getWriter();
+  return {
+    update: (chunk) => writer.write(chunk),
+    async hex() {
+      await writer.close();
+      return [...new Uint8Array(await stream.digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    },
+  };
 }
 
 export class RelayHub extends DurableObject<Env> {
@@ -19,6 +38,7 @@ export class RelayHub extends DurableObject<Env> {
         case 'daemon.inbox': return this.hub.daemonInbox(body);
         case 'daemon.outbox': return this.hub.daemonOutbox(limit);
         case 'daemon.ack': return this.hub.daemonAck(body);
+        case 'daemon.filesDone': return this.hub.daemonFilesDone(body);
         case 'daemon.admin': return this.hub.daemonAdmin(body);
         case 'health': return this.hub.health();
         case 'muse.wake': return this.hub.museWake();
@@ -38,9 +58,21 @@ export class RelayHub extends DurableObject<Env> {
         default: throw new HubError(404, 'not found');
       }
     } catch (err) {
-      // RPC drops the error class; carry the status in the message.
-      if (err instanceof HubError) throw new Error(`${err.status}|${err.message}`);
-      throw err;
+      throw forRpc(err);
+    }
+  }
+  async putFile(messageId: string, name: string, body: ReadableStream<Uint8Array> | null): Promise<{ ok: true; file_id: string; size: number }> {
+    try {
+      return await storeUpload(this.hub, messageId, name, body, streamHasher());
+    } catch (err) {
+      throw forRpc(err);
+    }
+  }
+  getFile(fileId: string): StoredFile {
+    try {
+      return openStored(this.hub, fileId);
+    } catch (err) {
+      throw forRpc(err);
     }
   }
 }
@@ -48,6 +80,14 @@ export class RelayHub extends DurableObject<Env> {
 export default {
   fetch(req: Request, env: Env): Promise<Response> {
     const stub = env.HUB.get(env.HUB.idFromName('hub'));
-    return handle(req, env, async (op, body, limit) => stub.call(op, body, limit));
+    // Streams pass through this Worker untouched: the free plan allows it only 10 ms of CPU per request.
+    return handle(req, env, async (op, body, limit) => stub.call(op, body, limit), undefined, {
+      put: (messageId, name, body) => stub.putFile(messageId, name, body),
+      async get(fileId) {
+        const { name, size, body } = await stub.getFile(fileId);
+        // Without a known length the runtime would drop Content-Length.
+        return { name, size, body: body.pipeThrough(new FixedLengthStream(size)) };
+      },
+    });
   },
 };

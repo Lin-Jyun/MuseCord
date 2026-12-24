@@ -3,6 +3,7 @@
  *
  *  daemon ──POST /daemon/inbox──▶ inbox ──POST /muse/claim──▶ Muse
  *  daemon ◀─GET /daemon/outbox─── outbox ◀─POST /muse/reply, /muse/progress── Muse
+ *  daemon ◀─GET /daemon/file───── files  ◀─POST /muse/files── Muse (streamed by files.ts)
  *                                 outbox ◀─POST /friend/reply── friend's Muse (only after the wait)
  *
  * Both Muses are woken by a hook script polling GET /muse/wake/… or /friend/wake/….
@@ -60,11 +61,24 @@ export const LIMITS = {
   museRewakeMs: 300_000,
   museRewakes: 5,
   friendDailyMax: 100,
+  /** Per reply, whatever the message allows. */
+  filesPerReply: 5,
+  fileTotalBytes: 20_971_520,
+  fileWorkMin: 5,
+  fileWorkMax: 30,
+  fileNameChars: 100,
+  /** With files, the text has to fit into the same Discord message. */
+  fileReplyChars: 1800,
+  fileChunkBytes: 1_000_000,
+  /** All files on this relay together, unfinished uploads included. */
+  fileStoreBytes: 200_000_000,
+  fileLeaseMs: 600_000,
+  fileUploadMs: 900_000,
 };
 
 /** Relay protocol advertised by GET /daemon/health so a newer daemon can detect an old Worker. */
 export const PROTOCOL_VERSION = 3;
-export const FEATURES = ['progress', 'memory_admin', 'tool_calls', 'memory_proposals', 'image_proxy', 'friend_fallback', 'friend_collab'] as const;
+export const FEATURES = ['progress', 'memory_admin', 'tool_calls', 'memory_proposals', 'image_proxy', 'friend_fallback', 'friend_collab', 'file_delivery'] as const;
 
 /** Shape returned by GET /daemon/outbox (fields depend on `type`). */
 export interface RelayOutboxItem {
@@ -75,7 +89,7 @@ export interface RelayOutboxItem {
   content?: string;
   /** optional structured music tool calls for `reply` items. */
   tool_calls?: MuseToolCall[];
-  /** progress stage: claimed | thinking | searching | drafting. */
+  /** progress stage: claimed | thinking | searching | drafting | making_file. */
   stage?: string;
   /** optional safe progress label (≤60 chars) for `progress` items. */
   label?: string;
@@ -92,7 +106,11 @@ export interface RelayOutboxItem {
    * merged by the Owner's Muse (collab), or it was asked but gave no answer (solo).
    */
   via?: 'friend' | 'collab' | 'solo';
+  /** files to deliver with a `reply`, in Muse's order; download them with GET /daemon/file. */
+  files?: OutboxFile[];
 }
+
+export interface OutboxFile { id: string; name: string; size: number; sha256: string }
 
 export interface MemoryProposal {
   content: string;
@@ -109,7 +127,7 @@ const SNOWFLAKE = /^\d{17,20}$/;
 /** memory_admin request ids live in their own queue and can never collide with Discord snowflakes. */
 const ADMIN_REQUEST_ID = /^adm_[A-Za-z0-9-]{8,64}$/;
 const ADMIN_ACTIONS = new Set(['list', 'forget', 'sync_policy']);
-const PROGRESS_STAGES = new Set(['thinking', 'searching', 'drafting']);
+const PROGRESS_STAGES = new Set(['thinking', 'searching', 'drafting', 'making_file']);
 const TOOL_CALL_NAMES = new Set<string>([
   'music.play',
   'music.pause',
@@ -234,6 +252,43 @@ function parseStoredProposals(raw: unknown): MemoryProposal[] | undefined {
   }
 }
 
+function parseStoredFiles(raw: unknown): OutboxFile[] | undefined {
+  if (typeof raw !== 'string' || raw === '') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as OutboxFile[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Shape of the optional reply `files`; whether the ids exist is checked against the message. */
+function validateFileIds(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string')) throw new HubError(400, 'files must be an array of file_id');
+  if (new Set(raw).size !== raw.length) throw new HubError(400, 'duplicate file_id');
+  return raw;
+}
+
+interface FileTerms { max_files: number; max_total_bytes: number; extensions: null; work_minutes: number }
+
+/**
+ * What a message lets Muse send, within this relay's own limits; null means no files. A list of
+ * extensions cannot be enforced here, so it counts as malformed rather than as "anything goes".
+ */
+function fileTerms(m: Record<string, unknown> | null): FileTerms | null {
+  const f = m?.fileDelivery;
+  if (!isPlainObject(f) || (f.extensions !== null && f.extensions !== undefined)) return null;
+  const { max_files: files, max_total_bytes: bytes, work_minutes: minutes } = f as Record<string, number>;
+  if (![files, bytes, minutes].every(Number.isInteger) || bytes < 1) return null;
+  return {
+    max_files: Math.min(Math.max(1, files), LIMITS.filesPerReply),
+    max_total_bytes: Math.min(bytes, LIMITS.fileTotalBytes),
+    extensions: null,
+    work_minutes: Math.min(Math.max(LIMITS.fileWorkMin, minutes), LIMITS.fileWorkMax),
+  };
+}
+
 /** Replace signed Discord links with relay paths, so Muse only ever talks to this Worker. */
 function withImagePaths(msg: Record<string, unknown>, id: string): Record<string, unknown> {
   if (!Array.isArray(msg.attachments)) return msg;
@@ -304,7 +359,9 @@ export class Hub {
       status TEXT NOT NULL,          -- pending | claimed | done | expired
       claim_until INTEGER,
       attempts INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      file_started_at INTEGER,       -- when Muse began making files; the work time runs from here
+      files_dropped INTEGER          -- 1 while queued again after a lapsed lease took finished uploads with it
     )`);
     sql.exec(`CREATE TABLE IF NOT EXISTS outbox (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -314,14 +371,22 @@ export class Hub {
       tool_calls TEXT,               -- JSON tool_calls array for reply items (added in v0.3.0)
       memory_proposals TEXT,         -- JSON memory_proposals array for reply items (added in v0.3.0)
       via TEXT,                      -- friend | collab | solo (see RelayOutboxItem.via)
+      files TEXT,                    -- JSON OutboxFile array for reply items
       created_at INTEGER NOT NULL
     )`);
     // Safe migrations for Durable Objects created before these columns existed.
-    for (const col of ['tool_calls', 'memory_proposals', 'via']) {
+    for (const col of ['tool_calls', 'memory_proposals', 'via', 'files']) {
       try {
         sql.exec(`SELECT ${col} FROM outbox LIMIT 0`).toArray();
       } catch {
         sql.exec(`ALTER TABLE outbox ADD COLUMN ${col} TEXT`);
+      }
+    }
+    for (const col of ['file_started_at', 'files_dropped']) {
+      try {
+        sql.exec(`SELECT ${col} FROM inbox LIMIT 0`).toArray();
+      } catch {
+        sql.exec(`ALTER TABLE inbox ADD COLUMN ${col} INTEGER`);
       }
     }
     // memory_admin tasks never share the chat inbox: old watchers claim every inbox row as chat,
@@ -362,6 +427,16 @@ export class Hub {
     sql.exec(`CREATE TABLE IF NOT EXISTS replied (source_message_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)`);
     // One row per image download (ids only, never links); backs the download limits.
     sql.exec(`CREATE TABLE IF NOT EXISTS image_fetches (source_message_id TEXT NOT NULL, idx INTEGER NOT NULL, created_at INTEGER NOT NULL)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS files (
+      id TEXT PRIMARY KEY,
+      source_message_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      size INTEGER NOT NULL,         -- bytes stored so far while incomplete
+      sha256 TEXT,
+      complete INTEGER NOT NULL,     -- 0 while uploading; only complete rows count as files
+      created_at INTEGER NOT NULL
+    )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS file_chunks (file_id TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (file_id, idx))`);
     sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`);
   }
 
@@ -375,7 +450,12 @@ export class Hub {
     this.expireFriend(t); // needs the inbox rows, so it runs before they are pruned
     this.sql.exec(`UPDATE fallback SET status = 'expired', payload = '{}' WHERE status IN ('waiting','claimed','answered') AND created_at < ?`, t - 86_400_000);
     this.sql.exec(`DELETE FROM fallback WHERE created_at < ?`, t - 2 * 86_400_000);
-    this.sql.exec(`DELETE FROM inbox WHERE status IN ('done','expired') AND created_at < ?`, t - 3_600_000);
+    this.expireWork(t);
+    this.dropFiles(`created_at < ? OR (complete = 0 AND created_at < ?)`, t - 86_400_000, t - LIMITS.fileUploadMs);
+    this.dropFiles(`source_message_id IN (SELECT source_message_id FROM inbox WHERE status IN ('pending','claimed') AND created_at < ?)`, t - 86_400_000);
+    this.sql.exec(`DELETE FROM file_chunks WHERE file_id NOT IN (SELECT id FROM files)`);
+    // Counted from the start of the file work, so a late upload is told "expired" and not "unknown".
+    this.sql.exec(`DELETE FROM inbox WHERE status IN ('done','expired') AND COALESCE(file_started_at, created_at) < ?`, t - 3_600_000);
     this.sql.exec(`DELETE FROM inbox WHERE created_at < ?`, t - 86_400_000);
     this.sql.exec(`DELETE FROM outbox WHERE created_at < ?`, t - 86_400_000);
     this.sql.exec(`DELETE FROM replied WHERE created_at < ?`, t - 7 * 86_400_000);
@@ -404,6 +484,137 @@ export class Hub {
         id, JSON.stringify({ ok: false, detail, data: { code: neverClaimed ? 'not_supported' : 'timeout' } }), t,
       );
     }
+  }
+
+  // ------------------------------------------------------------------ files made by the Owner's Muse
+  private dropFiles(where: string, ...b: unknown[]): number {
+    const ids = this.rows(`SELECT id FROM files WHERE ${where}`, ...b);
+    for (const { id } of ids) {
+      this.sql.exec(`DELETE FROM file_chunks WHERE file_id = ?`, id);
+      this.sql.exec(`DELETE FROM files WHERE id = ?`, id);
+    }
+    return ids.length;
+  }
+
+  /** Out of work time: give up for good, even while Muse is offline. */
+  private expireWork(t: number): void {
+    for (const r of this.rows(`SELECT source_message_id, payload, file_started_at FROM inbox WHERE file_started_at IS NOT NULL AND status IN ('pending','claimed')`)) {
+      const minutes = fileTerms(parseJsonObject(r.payload))?.work_minutes ?? LIMITS.fileWorkMax;
+      if (t <= Number(r.file_started_at) + minutes * 60_000) continue;
+      const id = String(r.source_message_id);
+      this.sql.exec(`UPDATE inbox SET status = 'expired', payload = '{}' WHERE source_message_id = ?`, id);
+      this.dropFiles(`source_message_id = ?`, id);
+      this.emitExpired(id);
+    }
+  }
+
+  /** The message may have files, and Muse holds a live lease on it. */
+  private requireFileWork(raw: unknown): { id: string; terms: FileTerms } {
+    const { id, status, payload } = this.requireKnown(raw);
+    if (status === 'done' || status === 'expired') throw new HubError(410, 'message already handled');
+    const terms = fileTerms(parseJsonObject(payload));
+    if (!terms) throw new HubError(403, 'files are not allowed for this message');
+    if (!this.leased(id)) throw new HubError(409, 'message is not claimed');
+    return { id, terms };
+  }
+
+  /** Muse is making files: start the clock once, keep the friend's Muse away, renew the lease. */
+  private continueFileWork(id: string, terms: FileTerms): number {
+    const t = this.now();
+    const started = this.rows(`SELECT file_started_at AS at FROM inbox WHERE source_message_id = ?`, id)[0]?.at;
+    if (started == null) this.settleFallback(id, 'done');
+    const from = started == null ? t : Number(started);
+    const until = Math.min(t + LIMITS.fileLeaseMs, from + terms.work_minutes * 60_000);
+    this.sql.exec(`UPDATE inbox SET file_started_at = ?, claim_until = ? WHERE source_message_id = ?`, from, until, id);
+    return until;
+  }
+
+  /** Finished files of a message, without the one a new upload called `name` would replace. */
+  private otherFiles(id: string, name: string): { count: number; bytes: number } {
+    const others = this.rows(`SELECT name, size FROM files WHERE source_message_id = ? AND complete = 1`, id)
+      .filter((r) => String(r.name).toLowerCase() !== name.toLowerCase());
+    return { count: others.length, bytes: others.reduce((n, r) => n + Number(r.size), 0) };
+  }
+
+  /** Call requireFileWork first: it cleans up, which may remove this very upload. */
+  private uploadRow(id: string, fileId: string): Record<string, unknown> {
+    const row = this.rows(`SELECT rowid AS seq, name, size FROM files WHERE id = ? AND source_message_id = ? AND complete = 0`, fileId, id)[0];
+    if (!row) throw new HubError(409, 'upload was cancelled');
+    return row;
+  }
+
+  private checkFileLimits(id: string, terms: FileTerms, name: string, size: number): void {
+    const others = this.otherFiles(id, name);
+    if (others.count >= terms.max_files) throw new HubError(413, `at most ${terms.max_files} files`);
+    if (others.bytes + size > terms.max_total_bytes) throw new HubError(413, `files exceed ${terms.max_total_bytes} bytes in total`);
+  }
+
+  fileBegin(messageId: string, name: string): string {
+    const { id, terms } = this.requireFileWork(messageId);
+    this.touchMuse();
+    this.checkFileLimits(id, terms, name, 0);
+    this.continueFileWork(id, terms);
+    const fileId = `f_${crypto.randomUUID()}`;
+    this.sql.exec(`INSERT INTO files (id, source_message_id, name, size, complete, created_at) VALUES (?, ?, ?, 0, 0, ?)`, fileId, id, name, this.now());
+    return fileId;
+  }
+
+  fileChunk(messageId: string, fileId: string, idx: number, data: Uint8Array): void {
+    const { id, terms } = this.requireFileWork(messageId);
+    const row = this.uploadRow(id, fileId);
+    const size = Number(row.size) + data.byteLength;
+    this.checkFileLimits(id, terms, String(row.name), size);
+    const stored = Number(this.rows(`SELECT COALESCE(SUM(size), 0) AS n FROM files`)[0].n);
+    if (stored + data.byteLength > LIMITS.fileStoreBytes) throw new HubError(507, 'relay storage is full');
+    this.sql.exec(`INSERT INTO file_chunks (file_id, idx, data) VALUES (?, ?, ?)`, fileId, idx, data);
+    this.sql.exec(`UPDATE files SET size = ? WHERE id = ?`, size, fileId);
+  }
+
+  /** The upload is complete: from here on it is a file, and replaces an earlier one of the same name. */
+  fileCommit(messageId: string, fileId: string, sha256: string): number {
+    const { id, terms } = this.requireFileWork(messageId);
+    const row = this.uploadRow(id, fileId);
+    const size = Number(row.size);
+    if (size === 0) throw new HubError(400, 'file is empty');
+    const name = String(row.name);
+    this.checkFileLimits(id, terms, name, size);
+    const same = this.rows(`SELECT rowid AS seq, id, name FROM files WHERE source_message_id = ? AND complete = 1`, id)
+      .filter((r) => String(r.name).toLowerCase() === name.toLowerCase());
+    // Muse sent it again after a timeout and already holds the newer file_id.
+    if (same.some((r) => Number(r.seq) > Number(row.seq))) throw new HubError(409, 'a newer upload replaced this one');
+    for (const r of same) this.dropFiles(`id = ?`, r.id);
+    this.sql.exec(`UPDATE files SET complete = 1, sha256 = ? WHERE id = ?`, sha256, fileId);
+    this.touchMuse();
+    this.continueFileWork(id, terms);
+    return size;
+  }
+
+  fileAbort(fileId: string): void {
+    this.dropFiles(`id = ? AND complete = 0`, fileId);
+  }
+
+  fileOpen(fileId: string): { name: string; size: number } {
+    this.cleanup();
+    const row = this.rows(`SELECT name, size FROM files WHERE id = ? AND complete = 1`, fileId)[0];
+    if (!row) throw new HubError(404, 'no such file');
+    return { name: String(row.name), size: Number(row.size) };
+  }
+
+  fileExists(fileId: string): boolean {
+    return this.rows(`SELECT 1 FROM files WHERE id = ?`, fileId).length > 0;
+  }
+
+  fileRead(fileId: string, idx: number): Uint8Array<ArrayBuffer> | null {
+    const row = this.rows(`SELECT data FROM file_chunks WHERE file_id = ? AND idx = ?`, fileId, idx)[0];
+    return row ? new Uint8Array(row.data as ArrayBuffer) : null;
+  }
+
+  /** MuseCord is finished with a message's files, whatever became of them. */
+  daemonFilesDone(body: unknown): { ok: true; deleted: number } {
+    this.cleanup();
+    const id = (body as { source_message_id?: unknown } | null)?.source_message_id;
+    if (typeof id !== 'string' || !SNOWFLAKE.test(id)) throw new HubError(400, 'invalid source_message_id');
+    return { ok: true, deleted: this.dropFiles(`source_message_id = ?`, id) };
   }
 
   // ------------------------------------------------------------------ handover to the friend's Muse
@@ -650,7 +861,10 @@ export class Hub {
       const id = (m as { messageId?: unknown })?.messageId;
       if (typeof id !== 'string' || !SNOWFLAKE.test(id)) throw new HubError(400, 'invalid messageId');
       if ((m as { kind?: unknown })?.kind === 'memory_admin') throw new HubError(400, 'memory_admin tasks must use POST /daemon/admin');
-      const { fallback: _backup, collab: _collab, ...forMuse } = m as Record<string, unknown>;
+      const { fallback: _backup, collab, fileDelivery: _files, ...forMuse } = m as Record<string, unknown>;
+      // A merged answer contains words from outside, so collaboration never makes files.
+      const files = collab === undefined ? fileTerms(m as Record<string, unknown>) : null;
+      if (files) forMuse.fileDelivery = files;
       const payload = JSON.stringify(forMuse);
       if (new TextEncoder().encode(payload).length > LIMITS.payloadBytes) rejected.push(id);
       else items.push({ id, payload, msg: m as Record<string, unknown> });
@@ -681,7 +895,7 @@ export class Hub {
   daemonOutbox(limit: number): { items: RelayOutboxItem[] } {
     this.cleanup();
     const n = Math.min(Math.max(1, Number.isInteger(limit) ? limit : 20), 50);
-    const items = this.rows(`SELECT id, type, source_message_id, content, tool_calls, memory_proposals, via FROM outbox ORDER BY id LIMIT ?`, n).map((r): RelayOutboxItem => {
+    const items = this.rows(`SELECT id, type, source_message_id, content, tool_calls, memory_proposals, via, files FROM outbox ORDER BY id LIMIT ?`, n).map((r): RelayOutboxItem => {
       const id = Number(r.id);
       const type = String(r.type);
       const source_message_id = String(r.source_message_id);
@@ -709,6 +923,7 @@ export class Hub {
       }
       const toolCalls = type === 'reply' ? parseStoredToolCalls(r.tool_calls) : undefined;
       const proposals = type === 'reply' ? parseStoredProposals(r.memory_proposals) : undefined;
+      const files = type === 'reply' ? parseStoredFiles(r.files) : undefined;
       return {
         id,
         type,
@@ -717,6 +932,7 @@ export class Hub {
         ...(toolCalls !== undefined ? { tool_calls: toolCalls } : {}),
         ...(proposals !== undefined ? { memory_proposals: proposals } : {}),
         ...(type === 'reply' && typeof r.via === 'string' ? { via: r.via as RelayOutboxItem['via'] } : {}),
+        ...(files !== undefined ? { files } : {}),
       };
     });
     return { items };
@@ -811,6 +1027,12 @@ export class Hub {
 
   /** Lapsed leases return to pending; after 5 attempts a message expires. */
   private releaseLapsed(t: number): void {
+    // The next attempt starts clean, so that two attempts never mix their files.
+    this.sql.exec(
+      `UPDATE inbox SET files_dropped = 1 WHERE status = 'claimed' AND claim_until < ? AND source_message_id IN (SELECT source_message_id FROM files WHERE complete = 1)`,
+      t,
+    );
+    this.dropFiles(`source_message_id IN (SELECT source_message_id FROM inbox WHERE status = 'claimed' AND claim_until < ?)`, t);
     const newlyExpired = this.rows(
       `SELECT source_message_id FROM inbox WHERE status = 'claimed' AND claim_until < ? AND attempts >= ?`,
       t, LIMITS.maxAttempts,
@@ -840,7 +1062,7 @@ export class Hub {
     const rows = this.rows(`SELECT source_message_id, payload, attempts FROM inbox WHERE status = 'pending' ORDER BY created_at LIMIT ?`, max);
     for (const r of rows) {
       const id = String(r.source_message_id);
-      this.sql.exec(`UPDATE inbox SET status = 'claimed', claim_until = ?, attempts = attempts + 1 WHERE source_message_id = ?`, t + lease * 1000, id);
+      this.sql.exec(`UPDATE inbox SET status = 'claimed', claim_until = ?, attempts = attempts + 1, files_dropped = NULL WHERE source_message_id = ?`, t + lease * 1000, id);
       // Discord keeps showing the handover while the friend's Muse is on it.
       if (this.fallbackStatus(id) !== 'claimed') this.putProgress(id, { stage: 'claimed' });
     }
@@ -857,6 +1079,10 @@ export class Hub {
     return { id, status: String(row.status), payload: String(row.payload ?? '{}') };
   }
 
+  private leased(id: string): boolean {
+    return this.rows(`SELECT 1 FROM inbox WHERE source_message_id = ? AND status = 'claimed' AND claim_until >= ?`, id, this.now()).length > 0;
+  }
+
   /**
    * Authorize one image download: only while Muse holds a live lease on the message, only links
    * MuseCord attached to it, and within the download limits. Returns the link to the Worker, never to Muse.
@@ -868,9 +1094,7 @@ export class Hub {
     if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= LIMITS.imagesPerMessage) throw new HubError(400, 'invalid image index');
     if (status === 'done' || status === 'expired') throw new HubError(410, 'message already handled');
     const t = this.now();
-    if (this.rows(`SELECT 1 FROM inbox WHERE source_message_id = ? AND status = 'claimed' AND claim_until >= ?`, id, t).length === 0) {
-      throw new HubError(409, 'message is not claimed');
-    }
+    if (!this.leased(id)) throw new HubError(409, 'message is not claimed');
     const list = parseJsonObject(payload)?.attachments;
     const url = Array.isArray(list) ? (list[index as number] as { url?: unknown } | undefined)?.url : undefined;
     if (!isDiscordAttachmentUrl(url)) throw new HubError(404, 'no such image');
@@ -883,26 +1107,41 @@ export class Hub {
   }
 
   museReply(body: unknown): { ok: true } {
-    const b = (body ?? {}) as { source_message_id?: unknown; content?: unknown; tool_calls?: unknown; memory_proposals?: unknown };
+    const b = (body ?? {}) as { source_message_id?: unknown; content?: unknown; tool_calls?: unknown; memory_proposals?: unknown; files?: unknown };
     const { id, status } = this.requireKnown(b.source_message_id);
     const toolCalls = validateToolCalls(b.tool_calls);
     const proposals = validateMemoryProposals(b.memory_proposals);
     if (b.content !== undefined && typeof b.content !== 'string') throw new HubError(400, 'content must be a string');
     const content = (b.content as string | undefined) ?? '';
     if (content.length > LIMITS.replyChars) throw new HubError(413, 'content too long');
-    if (!content.trim() && !toolCalls && !proposals) throw new HubError(400, 'content required');
+    const listed = validateFileIds(b.files);
+    if (listed && toolCalls) throw new HubError(400, 'files cannot be combined with tool_calls');
+    if (listed?.length && content.length > LIMITS.fileReplyChars) throw new HubError(413, `content too long (at most ${LIMITS.fileReplyChars} characters with files)`);
+    if (!content.trim() && (listed ? listed.length === 0 : !toolCalls && !proposals)) throw new HubError(400, 'content required');
     this.touchMuse();
     // `replied` covers both replies and acks: a late reply after ack/another reply is refused.
     if (status === 'done' || this.rows(`SELECT 1 FROM replied WHERE source_message_id = ?`, id).length > 0) throw new HubError(409, 'already handled');
     if (status === 'expired') throw new HubError(410, 'expired');
+    // Its uploads went with the lapsed lease: a text such as "here is your file" would be untrue. Queued to be done again.
+    if (!listed && this.rows(`SELECT 1 FROM inbox WHERE source_message_id = ? AND files_dropped = 1`, id).length > 0) {
+      throw new HubError(409, 'lease lapsed and the uploads were deleted; claim the message again');
+    }
+    const uploads = this.rows(`SELECT id, name, size, sha256 FROM files WHERE source_message_id = ? AND complete = 1`, id);
+    if (!listed && uploads.length > 0) throw new HubError(400, 'files is missing: list every uploaded file_id to send, or [] to discard them');
+    const files = (listed ?? []).map((fileId): OutboxFile => {
+      const f = uploads.find((u) => u.id === fileId);
+      if (!f) throw this.leased(id) ? new HubError(400, 'unknown file_id') : new HubError(409, 'lease lapsed; claim the message again');
+      return { id: fileId, name: String(f.name), size: Number(f.size), sha256: String(f.sha256) };
+    });
     const t = this.now();
     this.sql.exec(`INSERT INTO replied (source_message_id, created_at) VALUES (?, ?)`, id, t);
     this.sql.exec(`DELETE FROM outbox WHERE source_message_id = ? AND type = 'progress'`, id);
     const via = !this.isCollab(id) ? null : this.fallbackStatus(id) === 'answered' ? 'collab' : 'solo';
     this.sql.exec(
-      `INSERT INTO outbox (type, source_message_id, content, tool_calls, memory_proposals, via, created_at) VALUES ('reply', ?, ?, ?, ?, ?, ?)`,
-      id, content, toolCalls ? JSON.stringify(toolCalls) : null, proposals ? JSON.stringify(proposals) : null, via, t,
+      `INSERT INTO outbox (type, source_message_id, content, tool_calls, memory_proposals, via, files, created_at) VALUES ('reply', ?, ?, ?, ?, ?, ?, ?)`,
+      id, content, toolCalls ? JSON.stringify(toolCalls) : null, proposals ? JSON.stringify(proposals) : null, via, files.length > 0 ? JSON.stringify(files) : null, t,
     );
+    this.dropFiles(`source_message_id = ? AND id NOT IN (SELECT value FROM json_each(?))`, id, JSON.stringify(files.map((f) => f.id)));
     this.sql.exec(`UPDATE inbox SET status = 'done', payload = '{}' WHERE source_message_id = ?`, id); // drop content
     this.settleFallback(id, 'done');
     return { ok: true };
@@ -918,7 +1157,7 @@ export class Hub {
   }
 
   /** Update Muse's live thinking progress for a claimed inbox message (latest unpulled only). */
-  museProgress(body: unknown): { ok: true } {
+  museProgress(body: unknown): { ok: true; lease_until?: string } {
     const b = (body ?? {}) as { source_message_id?: unknown; stage?: unknown; label?: unknown };
     const { id, status } = this.requireKnown(b.source_message_id);
     const stage = b.stage;
@@ -931,6 +1170,11 @@ export class Hub {
       if (label === '') label = undefined;
     }
     this.touchMuse();
+    if (stage === 'making_file') {
+      const until = this.continueFileWork(id, this.requireFileWork(id).terms);
+      this.putProgress(id, label !== undefined ? { stage, label } : { stage });
+      return { ok: true, lease_until: new Date(until).toISOString() };
+    }
     if (status === 'done' || status === 'expired') return { ok: true }; // nothing to show for handled messages
     this.postponeFallback(id, stage);
     if (this.fallbackStatus(id) !== 'claimed') this.putProgress(id, label !== undefined ? { stage, label } : { stage });
@@ -999,6 +1243,7 @@ export class Hub {
     this.sql.exec(`INSERT OR IGNORE INTO replied (source_message_id, created_at) VALUES (?, ?)`, id, t);
     this.sql.exec(`UPDATE inbox SET status = 'done', payload = '{}' WHERE source_message_id = ?`, id);
     this.settleFallback(id, 'done');
+    this.dropFiles(`source_message_id = ?`, id);
     this.sql.exec(`DELETE FROM outbox WHERE source_message_id = ? AND type = 'progress'`, id);
     this.sql.exec(`INSERT INTO outbox (type, source_message_id, created_at) VALUES ('ack', ?, ?)`, id, t);
     return { ok: true };

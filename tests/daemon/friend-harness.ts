@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { ConfigStore } from '../../sidecar/daemon/src/config.ts';
 import { Daemon } from '../../sidecar/daemon/src/daemon.ts';
 import { Store } from '../../sidecar/daemon/src/db.ts';
 import { FileLogger } from '../../sidecar/daemon/src/logger.ts';
+import { openStored, storeUpload, type FileStore } from '../../relay/src/files.ts';
 import { Hub } from '../../relay/src/hub.ts';
 import { handle } from '../../relay/src/router.ts';
 import { memSql } from '../relay/helpers.ts';
@@ -12,33 +14,51 @@ import { BOT_ID, FAKE_API_TOKEN, FAKE_BOT_TOKEN, fakeFetch, GUILD_ID, json, OWNE
 export const RELAY_TEST_URL = 'https://musecord-relay.example.test';
 const URL_ = RELAY_TEST_URL;
 const D = 'd'.repeat(64), M = 'm'.repeat(64), F = 'f'.repeat(64);
+export const DM_CHANNEL = '610000000000000006';
+
+function nodeHasher() {
+  const h = createHash('sha256');
+  return { update: (c: Uint8Array) => void h.update(c), hex: async () => h.digest('hex') };
+}
 
 // ---------------------------------------------------------------- end to end (daemon + real router + real hub)
-export async function friendHarness(fallback: Record<string, unknown>, opts: { oldWorker?: boolean; keywords?: string[]; placeholder?: boolean; config?: Record<string, unknown> } = {}) {
+export async function friendHarness(fallback: Record<string, unknown>, opts: { oldWorker?: boolean; keywords?: string[]; placeholder?: boolean; config?: Record<string, unknown>; from?: { hub: Hub; dir: string; store: Store; tick: (ms: number) => number } } = {}) {
+  // `from`: the same relay and the same MuseCord data after a restart.
   let t = Date.now();
-  const hub = new Hub(memSql(), () => t);
+  const hub = opts.from?.hub ?? new Hub(memSql(), () => t);
   const env = { DAEMON_TOKEN: D, MUSE_TOKEN: M, FRIEND_TOKEN: F };
   const inbox: any[] = [];
   const call = async (op: string, body: any, limit: number): Promise<unknown> => {
     if (op === 'daemon.inbox') inbox.push(...body.messages);
     const ops: Record<string, () => unknown> = {
       'daemon.inbox': () => hub.daemonInbox(body), 'daemon.outbox': () => hub.daemonOutbox(limit), 'daemon.ack': () => hub.daemonAck(body),
+      'daemon.filesDone': () => hub.daemonFilesDone(body),
+      'muse.claim': () => hub.museClaim(body), 'muse.progress': () => hub.museProgress(body), 'muse.reply': () => hub.museReply(body),
+      'friend.claim': () => hub.friendClaim(body), 'friend.reply': () => hub.friendReply(body),
       health: () => (opts.oldWorker ? { ...hub.health(), features: ['progress'] } : hub.health()),
     };
     return ops[op]!();
   };
-  const dir = tmpDir();
-  const store = new Store(path.join(dir, 'musecord.db'));
+  const files: FileStore | undefined = opts.oldWorker ? undefined : {
+    put: (id, name, body) => storeUpload(hub, id, name, body, nodeHasher()),
+    get: async (id) => openStored(hub, id),
+  };
+  /** A request to the relay exactly as it arrives over HTTP. */
+  const http = (method: string, path_: string, token: string, body?: string | Uint8Array) =>
+    handle(new Request(new URL(path_, URL_), { method, headers: { authorization: `Bearer ${token}` }, body: body as BodyInit | undefined }), env, call, undefined, files);
+  const dir = opts.from?.dir ?? tmpDir();
+  const store = opts.from?.store ?? new Store(path.join(dir, 'musecord.db'));
   const config = new ConfigStore(dir);
-  config.set({
+  if (!opts.from) config.set({
     allowed_guild_id: GUILD_ID, trusted_sender_ids: [OWNER_ID], progress: { discord_placeholder: opts.placeholder ?? false },
     muse: { kind: 'relay' }, relay: { url: URL_, poll_interval_ms: 1000, fallback }, ...opts.config,
   });
   let mid = 960000000000000000n;
   const f = fakeFetch((c) => {
     if (c.url.startsWith(URL_)) {
-      return handle(new Request(c.url, { method: c.init.method, headers: c.init.headers as Record<string, string>, ...(typeof c.init.body === 'string' ? { body: c.init.body } : {}) }), env, call);
+      return handle(new Request(c.url, { method: c.init.method, headers: c.init.headers as Record<string, string>, ...(typeof c.init.body === 'string' ? { body: c.init.body } : {}) }), env, call, undefined, files);
     }
+    if (c.url.endsWith('/users/@me/channels')) return json(200, { id: DM_CHANNEL });
     if (c.url.endsWith('/users/@me')) return json(200, { id: BOT_ID, username: 'muse' });
     if (c.url.endsWith('/gateway/bot')) return json(200, { url: 'wss://gateway.discord.gg' });
     if (c.url.endsWith('/typing')) return new Response(null, { status: 204 });
@@ -62,7 +82,9 @@ export async function friendHarness(fallback: Record<string, unknown>, opts: { o
     assert.fail(`timed out: ${what}`);
   };
   return {
-    hub, daemon, inbox, until, tick: (ms: number) => (t += ms),
+    hub, daemon, inbox, until, dir, store, calls: f.calls, tick: opts.from?.tick ?? ((ms: number) => (t += ms)),
+    muse: (method: string, path_: string, body?: string | Uint8Array) => http(method, path_, M, body),
+    friend: (method: string, path_: string, body?: string | Uint8Array) => http(method, path_, F, body),
     send: async (d: any) => { const n = inbox.length; ws.push({ op: 0, t: 'MESSAGE_CREATE', s: seq++, d }); await until(() => inbox.length > n, 'pushed to the Worker'); },
     say: async (d: any) => { ws.push({ op: 0, t: 'MESSAGE_CREATE', s: seq++, d }); },
     kick: () => (daemon as any).relay.kick(),

@@ -1,5 +1,6 @@
 // HTTP layer (auth, routing, body limits, error mapping). Kept free of Workers-only imports so it can be tested in Node.
-import { HubError } from './hub.ts';
+import type { FileStore } from './files.ts';
+import { HubError, LIMITS } from './hub.ts';
 import { proxyImage, type FetchLike } from './image.ts';
 
 export interface RouterEnv {
@@ -17,9 +18,12 @@ const ROUTES: Record<string, { role: 'daemon' | 'muse' | 'friend'; op: string }>
   'GET /daemon/outbox': { role: 'daemon', op: 'daemon.outbox' },
   'POST /daemon/outbox/ack': { role: 'daemon', op: 'daemon.ack' },
   'GET /daemon/health': { role: 'daemon', op: 'health' },
+  'GET /daemon/file': { role: 'daemon', op: 'daemon.file' },
+  'POST /daemon/files/done': { role: 'daemon', op: 'daemon.filesDone' },
   'POST /daemon/admin': { role: 'daemon', op: 'daemon.admin' },
   'POST /muse/claim': { role: 'muse', op: 'muse.claim' },
   'POST /muse/reply': { role: 'muse', op: 'muse.reply' },
+  'POST /muse/files': { role: 'muse', op: 'muse.files' },
   'POST /muse/typing': { role: 'muse', op: 'muse.typing' },
   'POST /muse/progress': { role: 'muse', op: 'muse.progress' },
   'POST /muse/admin/claim': { role: 'muse', op: 'muse.adminClaim' },
@@ -88,7 +92,9 @@ export async function readLimited(req: Request, max = MAX_BODY): Promise<string 
   return new TextDecoder().decode(all);
 }
 
-export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchImpl: FetchLike = (u, i) => fetch(u, i)): Promise<Response> {
+export async function handle(
+  req: Request, env: RouterEnv, call: HubCall, fetchImpl: FetchLike = (u, i) => fetch(u, i), files?: FileStore,
+): Promise<Response> {
   const url = new URL(req.url);
   const waker = req.method === 'GET' ? /^\/(muse|friend)\/wake\//.exec(url.pathname)?.[1] as 'muse' | 'friend' | undefined : undefined;
   if (waker) {
@@ -98,7 +104,8 @@ export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchI
     return signal ? json(200, { signal }) : new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
   }
   const route = ROUTES[`${req.method} ${url.pathname}`];
-  if (!route) return json(404, { error: 'not_found' });
+  const transfer = route?.op === 'muse.files' || route?.op === 'daemon.file';
+  if (!route || (transfer && !files)) return json(404, { error: 'not_found' });
   if (env.DAEMON_TOKEN && env.DAEMON_TOKEN === env.MUSE_TOKEN) return json(500, { error: 'misconfigured: DAEMON_TOKEN and MUSE_TOKEN must differ' });
   if (env.FRIEND_TOKEN && (env.FRIEND_TOKEN === env.DAEMON_TOKEN || env.FRIEND_TOKEN === env.MUSE_TOKEN)) {
     return json(500, { error: 'misconfigured: FRIEND_TOKEN must differ from the other tokens' });
@@ -107,7 +114,7 @@ export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchI
   if (!(await authorized(req, expected))) return json(401, { error: 'unauthorized' });
 
   let body: unknown = undefined;
-  if (req.method === 'POST') {
+  if (req.method === 'POST' && !transfer) {
     const text = await readLimited(req);
     if (text === null) return json(413, { error: 'too_large' });
     if (text.trim() === '') body = {};
@@ -120,6 +127,21 @@ export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchI
     }
   }
   try {
+    if (route.op === 'muse.files') {
+      if (Number(req.headers.get('content-length') ?? 0) > LIMITS.fileTotalBytes) return json(413, { error: `files exceed ${LIMITS.fileTotalBytes} bytes in total` });
+      return json(200, await files!.put(url.searchParams.get('id') ?? '', url.searchParams.get('name') ?? '', req.body));
+    }
+    if (route.op === 'daemon.file') {
+      const file = await files!.get(url.searchParams.get('id') ?? '');
+      return new Response(file.body as BodyInit, {
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-length': String(file.size),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
     if (route.op === 'muse.image') {
       // The hub decides which stored link (if any) may be opened; callers can only name a message and an index.
       const n = url.searchParams.get('n') ?? '';

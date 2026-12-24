@@ -31,6 +31,10 @@ function stageMeta(stage: string | undefined): StageMeta {
       return { label: "請教朋友的 Muse", detail: "正在請教朋友的 Muse，之後由你的 Muse 整合答案", percent: 40 };
     case "handover":
       return { label: "朋友的 Muse 代答中", detail: "你的 Muse 還沒回覆，已交給朋友的 Muse", percent: 60 };
+    case "making_file":
+      return { label: "製作檔案中", detail: "Muse 正在製作檔案，可能需要幾分鐘", percent: 70 };
+    case "sending_file":
+      return { label: "私訊檔案中", detail: "正在把檔案私訊給你", percent: 94 };
     case "sending":
       return { label: "送出回覆中", detail: "正在送出正式回覆", percent: 94 };
     default:
@@ -110,8 +114,10 @@ export function ActiveTasksPanel({
           const personaEmoji = task.persona_emoji?.trim() || "🤖";
           const startMs = Date.parse(task.started_at);
           const elapsedMs = Number.isFinite(startMs) ? Math.max(0, now - startMs) : null;
+          // 製作檔案本來就比較久，不算處理較久。
+          const fileStage = task.stage === "making_file" || task.stage === "sending_file";
           const slow =
-            elapsedMs !== null && elapsedMs >= slowThresholdSeconds * 1000;
+            !fileStage && elapsedMs !== null && elapsedMs >= slowThresholdSeconds * 1000;
 
           return (
             <li key={task.source_message_id} className="task-item">

@@ -5,6 +5,7 @@ import { IMAGE_ONLY_PROMPT, selectImages } from './attachments.ts';
 import { ConfigError, type Config, type ConfigStore } from './config.ts';
 import type { ReplyStatus, Store } from './db.ts';
 import { DiscordRest, TokenRejectedError } from './discord-rest.ts';
+import { FILE_TERMS, FileDeliveryService } from './file-delivery.ts';
 import { evaluateMessage, type DiscordMessage, type DropReason } from './filter.ts';
 import { FATAL_CLOSE_CODES, GatewayClient, type GatewayStatus, type SocketLike } from './gateway.ts';
 import { ReplyService, ResolveError } from './idempotency.ts';
@@ -55,6 +56,8 @@ export interface DaemonOptions {
   concurrency?: number;
   statusThrottleMs?: number;
   typingIntervalMs?: number;
+  /** Pause between attempts to fetch files from the relay. */
+  fileRetryMs?: number;
   musicEngineCommand?: string[];
   musicEngineSpawn?: MusicManagerDeps['spawnImpl'];
   musicBinDir?: string;
@@ -92,6 +95,7 @@ export class Daemon {
   private readonly acceptedByScope = { owner: 0, friend: 0, public: 0 };
   private readonly limiter = new RateLimiter();
   private readonly relay: RelayClient;
+  private readonly files: FileDeliveryService;
   private readonly music: MusicManager;
   private readonly theater: TheaterClient;
   private readonly pendingMemoryAdmin = new Map<string, { action: 'list' | 'forget' | 'sync_policy' }>();
@@ -217,6 +221,11 @@ export class Daemon {
       },
       getIntervalMs: () => this.cfg.relay.poll_interval_ms,
       friendEnabled: () => this.cfg.relay.fallback.enabled,
+      filesEnabled: () => this.cfg.relay.files.enabled,
+      onFiles: (id, content, files, memoryProposals) => {
+        this.keepMemoryProposals(id, memoryProposals);
+        this.files.accept(id, content, files);
+      },
       onReply: async (id, content, toolCalls, memoryProposals, via) => {
         const friend = this.cfg.relay.fallback.friend_name;
         if (via === 'friend' || via === 'collab') {
@@ -225,16 +234,7 @@ export class Daemon {
           await this.deliverMuseResult(id, `${label}\n${content}`);
           return;
         }
-        const inbound = o.store.getInbound(id);
-        if (inbound && memoryProposals?.length) {
-          const policy = this.memory.buildPolicy({
-            trustScope: inbound.trust_scope,
-            visibility: inbound.is_dm ? 'dm' : 'guild_channel',
-            guildId: inbound.guild_id,
-          });
-          const added = this.memory.proposeFromAi({ trustScope: inbound.trust_scope, allowWrite: policy.allowWrite }, memoryProposals);
-          if (added.length) this.scheduleStatus();
-        }
+        this.keepMemoryProposals(id, memoryProposals);
         const note = via === 'solo' && content.trim() ? `（${friend}的 Muse 沒有回應，以下是單獨回答）\n` : '';
         await this.deliverMuseResult(id, note + content, toolCalls);
       },
@@ -249,7 +249,7 @@ export class Daemon {
       },
       onProgress: (id, stage, label) => {
         if (!this.progress.hasTask(id)) return;
-        if (stage === 'claimed' || stage === 'thinking' || stage === 'searching' || stage === 'drafting') {
+        if (stage === 'claimed' || stage === 'thinking' || stage === 'searching' || stage === 'drafting' || stage === 'making_file') {
           this.progress.setStage(id, stage, label);
         } else if (stage === 'handover' || stage === 'consulting') this.progress.setStage(id, stage);
         else if (stage === 'handback') this.progress.setStage(id, 'relayed');
@@ -262,6 +262,22 @@ export class Daemon {
       },
       onAdminResult: (id, result) => this.handleMemoryAdminResult(id, result),
       onStatus: () => this.scheduleStatus(),
+    });
+    this.files = new FileDeliveryService({
+      store: o.store,
+      rest: this.rest,
+      relay: this.relay,
+      progress: this.progress,
+      logger: o.logger,
+      isAllowed: (authorId) => this.cfg.relay.files.enabled && this.cfg.trusted_sender_ids.includes(authorId),
+      hasBotToken: () => !!this.secrets?.discord_bot_token,
+      checkPrivacy: (text) => {
+        const r = this.checkOutboundPrivacy({ is_dm: true, guild_id: null, trust_scope: 'owner' }, text);
+        return r.block ? r.category : null;
+      },
+      onBlocked: (id, category) => this.countPrivacyBlock(id, category, '已攔截一份可能含有私人資訊的檔案', '檔案沒有送出，也沒有保留檔名。'),
+      onChange: () => this.scheduleStatus(),
+      retryMs: o.fileRetryMs,
     });
   }
 
@@ -342,25 +358,39 @@ export class Daemon {
     return search.blocked ? { block: true as const, category: search.category } : { block: false as const };
   }
 
+  private countPrivacyBlock(sourceId: string, category: PrivacyCategory, title: string, body: string) {
+    this.counters.privacy_blocked++;
+    // Only metadata is ever logged: never the keyword, matched text or reply content.
+    this.o.logger.warn('回覆已由隱私閘門攔截', { source_message_id: sourceId, category });
+    if (this.cfg.privacy.notify_tray_on_block) this.notify('warn', title, body);
+    this.scheduleStatus();
+  }
+
   private async onPrivacyBlocked(
     inbound: { source_message_id: string; is_dm: boolean; guild_id: string | null },
     category: PrivacyCategory,
   ) {
-    this.counters.privacy_blocked++;
-    // Only metadata is ever logged: never the keyword, matched text or reply content.
-    this.o.logger.warn('回覆已由隱私閘門攔截', { source_message_id: inbound.source_message_id, category });
-    const c = this.cfg;
-    if (c.privacy.notify_tray_on_block) {
-      this.notify('warn', '已攔截一則含受保護資訊的公開回覆', '已自動改為安全提示，未顯示原文。');
-    }
-    this.scheduleStatus();
+    this.countPrivacyBlock(inbound.source_message_id, category, '已攔截一則含受保護資訊的公開回覆', '已自動改為安全提示，未顯示原文。');
     try {
-      return await this.progress.block(inbound.source_message_id, c.privacy.blocked_placeholder_text);
+      return await this.progress.block(inbound.source_message_id, this.cfg.privacy.blocked_placeholder_text);
     } catch (err) {
       this.o.logger.warn('發送隱私安全提示失敗', { source_message_id: inbound.source_message_id, reason: (err as Error).name });
       this.progress.complete(inbound.source_message_id);
       return { replyMessageId: null, httpStatus: null };
     }
+  }
+
+  /** Memories Muse suggested along with a relay reply; the memory policy decides whether they are kept. */
+  private keepMemoryProposals(sourceId: string, proposals?: Array<{ content: string; scope_hint?: string }>) {
+    const inbound = this.o.store.getInbound(sourceId);
+    if (!inbound || !proposals?.length) return;
+    const policy = this.memory.buildPolicy({
+      trustScope: inbound.trust_scope,
+      visibility: inbound.is_dm ? 'dm' : 'guild_channel',
+      guildId: inbound.guild_id,
+    });
+    const added = this.memory.proposeFromAi({ trustScope: inbound.trust_scope, allowWrite: policy.allowWrite }, proposals);
+    if (added.length) this.scheduleStatus();
   }
 
   private requireBootstrap() {
@@ -491,6 +521,7 @@ export class Daemon {
         this.running > 0 ||
         this.queue.length > 0 ||
         counts.queued + counts.sending > 0 ||
+        this.files.active ||
         (c.muse.kind === 'relay' && this.o.store.relayPendingCount() > 0),
       music_status: this.musicStatus(),
       theater: this.theater.status(),
@@ -513,6 +544,7 @@ export class Daemon {
       privacy_keywords: this.cleanPrivacyKeywords(s.privacy_keywords),
     };
     this.registerSecrets();
+    this.files.resume();
     this.relay.start();
     this.music.sync();
 
@@ -558,6 +590,7 @@ export class Daemon {
     }
     if (this.secrets) this.music.sync();
     this.theater.reconfigure();
+    this.files.settingsChanged();
     void this.museHealthCheck();
     this.scheduleStatus();
     return { ok: true };
@@ -582,9 +615,10 @@ export class Daemon {
       void this.museHealthCheck();
     }
     if (JSON.stringify(before.relay) !== JSON.stringify(next.relay) || before.muse.kind !== next.muse.kind) {
-      this.relay.recheckFriend();
+      this.relay.recheckWorker();
       this.relay.kick();
     }
+    if (this.secrets) this.files.settingsChanged();
     if (this.secrets) this.music.sync();
     if (JSON.stringify(before.theater) !== JSON.stringify(next.theater)) this.theater.reconfigure();
     if (this.secrets && before.api.port !== next.api.port) {
@@ -761,7 +795,10 @@ export class Daemon {
     const limit = Math.min(500, Math.max(1, Number.isInteger(params.limit) ? (params.limit as number) : 100));
     const status = params.status;
     if (status !== undefined && !REPLY_STATUSES.includes(status as ReplyStatus)) throw new IpcError('invalid_params', 'status 無效');
-    return { records: this.o.store.listAudit(limit, status as ReplyStatus | undefined) };
+    return {
+      records: this.o.store.listAudit(limit, status as ReplyStatus | undefined),
+      file_deliveries: this.o.store.listFileDeliveries(limit),
+    };
   }
 
   async auditResolve(params: Record<string, unknown>) {
@@ -793,12 +830,13 @@ export class Daemon {
     this.theater.stop();
     await this.music.shutdown();
     for (const ac of this.inflight) ac.abort();
+    const filesStopped = this.files.stop(); // before the relay, whose stop aborts a running download
     this.relay.stop();
     this.gateway?.stop();
     this.gateway = null;
     await this.api.close();
     // Let an in-flight Discord POST record its outcome before the caller closes SQLite.
-    await this.replies.waitIdle(3000);
+    await Promise.all([this.replies.waitIdle(3000), filesStopped]);
     try { fs.rmSync(path.join(this.o.dataDir, 'runtime.json'), { force: true }); } catch { /* ignore */ }
   }
 
@@ -1087,6 +1125,7 @@ export class Daemon {
       privacyContext,
       memoryPolicy,
       ...this.friendTermsFor(friendCmd?.kind ?? null, decision, msg),
+      ...(this.filesOffered(decision.trustScope, friendCmd?.kind ?? null) ? { fileDelivery: { ...FILE_TERMS } } : {}),
     };
     this.progress.start({
       sourceId: msg.id,
@@ -1103,6 +1142,12 @@ export class Daemon {
       return;
     }
     this.enqueue(() => this.handleInbound(input));
+  }
+
+  /** Only the Owner gets files, and never from `!協作`, whose answer holds someone else's words. */
+  private filesOffered(trustScope: string, cmd: FriendCommand['kind'] | null): boolean {
+    const c = this.cfg;
+    return c.muse.kind === 'relay' && c.relay.files.enabled && this.relay.filesSupported && trustScope === 'owner' && cmd !== 'collab';
   }
 
   /** Why `!協作` / `!私密` cannot run as typed, or null when it can. */

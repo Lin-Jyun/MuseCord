@@ -12,12 +12,15 @@ MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都�
 | `POST /daemon/inbox` | MuseCord | `{ messages: MuseInboundMessage[] }`（1–50 則，每則 ≤ 32KB） | `{ accepted: string[], duplicates: string[], rejected: string[] }` |
 | `GET /daemon/outbox?limit=20` | MuseCord | — | `{ items: OutboxItem[] }`（見下方形狀） |
 | `POST /daemon/outbox/ack` | MuseCord | `{ ids: number[] }` | `{ acked }` |
+| `GET /daemon/file?id=<file_id>` | MuseCord | — | 檔案本體（`application/octet-stream`，附 `Content-Length`）；不存在或已刪除 `404` |
+| `POST /daemon/files/done` | MuseCord | `{ source_message_id }`（傳送結束，不論結果） | `{ ok, deleted }`；刪除這則訊息的所有檔案，可重複呼叫 |
 | `GET /daemon/health` | MuseCord | — | `{ ok, protocol_version: 3, features: string[], inbox_pending, inbox_claimed, admin_pending, outbox, muse_last_seen_at, friend_last_seen_at, friend_token_set }`（v0.3.0 daemon 用 `protocol_version` 偵測舊 Worker） |
 | `POST /daemon/admin` | MuseCord | `{ request_id: "adm_<uuid>", action: "list"\|"forget"\|"sync_policy", target?: string (forget 必填, ≤500), policy?: object }` | `{ ok, request_id, duplicate }`；**獨立的 `admin_queue`，不進聊天 inbox** |
 | `POST /muse/claim` | Muse | `{ max?: 1–10 (5), lease_seconds?: 15–600 (120) }` | `{ messages: [MuseInboundMessage & { claim: { attempt, lease_until } }] }`；每則自動寫入 `progress`（`stage: "claimed"`） |
-| `POST /muse/reply` | Muse | `{ source_message_id, content?, tool_calls?: Array<{ name, args }>, memory_proposals?: Array<{ content, scope_hint? }> }` | `{ ok }`；**同一則只接受第一次，之後 409** |
+| `POST /muse/reply` | Muse | `{ source_message_id, content?, tool_calls?: Array<{ name, args }>, memory_proposals?: Array<{ content, scope_hint? }>, files?: file_id[] }` | `{ ok }`；**同一則只接受第一次，之後 409** |
+| `POST /muse/files?id=<messageId>&name=<檔名>` | Muse | 檔案原始內容；檔名要 percent-encode | `{ ok, file_id, size }`；規則見下方「傳送檔案」 |
 | `POST /muse/typing` | Muse | `{ source_message_id }` | `{ ok }` |
-| `POST /muse/progress` | Muse | `{ source_message_id, stage: "thinking"\|"searching"\|"drafting", label?: string }` | `{ ok }`；同來源只保留最新一筆未拉取 `progress`；已 `done`／`expired` 靜默回 `{ ok }` |
+| `POST /muse/progress` | Muse | `{ source_message_id, stage: "thinking"\|"searching"\|"drafting"\|"making_file", label?: string }` | `{ ok }`；同來源只保留最新一筆未拉取 `progress`；已 `done`／`expired` 靜默回 `{ ok }`。`making_file` 另回 `lease_until`，錯誤碼與上傳檔案相同 |
 | `POST /muse/admin/claim` | Muse | `{ max?: 1–10 (5) }` | `{ tasks: [{ kind: "memory_admin", request_id, action, target?, policy, claim }] }`；租約 120 秒、最多 3 次，10 分鐘未領取自動回報 `not_supported` |
 | `POST /muse/admin/result` | Muse | `{ request_id, ok: boolean, detail?: string (≤4000), data?: unknown }` | `{ ok }`；只接受 `admin_queue` 中的任務，完成後標記 `done` 且永不送往 Discord |
 | `GET /muse/image?id=<messageId>&n=<0–3>` | Muse | — | 圖片本體；規則見下方「看圖」 |
@@ -55,6 +58,19 @@ Muse 只需要連到這個 Worker，圖片由 Worker 當場向 Discord 抓取並
 - **限量**：同一張最多 5 次，全部合計每 10 分鐘 60 次（`429`）。
 - 抓不到圖一律回 `502`，不附原因細節。
 
+### 傳送檔案（`/muse/files`、`/daemon/file`）
+
+MuseCord 在訊息附上 `fileDelivery: { max_files, max_total_bytes, extensions: null, work_minutes }` 時，Muse 可以上傳檔案，再用 `/muse/reply` 的 `files` 指定要送的檔案和順序。沒有這個欄位（或格式錯誤、訊息帶 `collab`）就一律 `403`。
+
+- **製作時間**：第一次回報 `making_file` 或上傳檔案時開始計時，同時取消朋友的 Muse 代答。每次都把租約延長到 10 分鐘後，但不超過 `work_minutes`（5–30 分鐘）；超過就作廢並送出 `expired`，不再重新排隊。租約提早到期則照常重新排隊，並刪除先前上傳的檔案，計時不重來。
+- **限制**：一次回覆最多 5 個檔案、合計 20 MiB（20,971,520 bytes），超過 `413`；空檔案 `400`；中繼暫存合計上限 200 MB，超過 `507`。接收途中就會檢查，`Content-Length` 超過上限則不讀取內容。
+- **何時能上傳**：已領取、租約有效時可用（否則 `409`）；已處理或逾時 `410`。
+- **同名取代**：同一則訊息再次上傳同名檔案（不分大小寫）會取代前一個，逾時後可以放心重傳；較早開始的上傳若較晚完成，會得到 `409`。傳到一半中斷的內容立即清除，不影響舊檔。
+- **檔名**：去掉路徑、控制字元、文字方向控制字元和看不見的字元，最多 100 字並保留副檔名；空白時用 `file`。
+- **回覆**：有 `files` 時 `content` 可省略，最多 1800 字（超過 `413`），不能同時帶 `tool_calls`。已上傳檔案卻沒有 `files`、`file_id` 重複或不屬於這則訊息，都回 `400` 且不寫入任何東西，修正後可以再送。租約過期、上傳的檔案已刪除時回 `409`，訊息留在佇列等重新領取；這時明確帶 `files: []` 的文字回覆仍會接受。`files: []` 代表放棄檔案，`content` 必填。
+- **刪除**：MuseCord 呼叫 `/daemon/files/done`、回覆未列入、ack 或作廢時立即刪除，最長保留 24 小時；沒傳完的內容最多 15 分鐘。到期清理在有請求進來時才執行，沒有任何連線時會留到下一次請求。Cloudflare 另外保留 30 天的時間點復原資料，只有這個 Cloudflare 帳號的擁有者能還原，刪除的訊息和檔案在這段期間仍可能復原。
+- **串流**：Worker 只驗證金鑰，內容以串流交給 Durable Object，切成 1 MB 區塊並計算 SHA-256，不在 Worker 內整份讀取。
+
 ### 回覆 `tool_calls`（v0.3.0，選填）
 
 `POST /muse/reply` 可帶 `tool_calls`（最多 10 個）：
@@ -76,16 +92,16 @@ Muse 只需要連到這個 Worker，圖片由 Worker 當場向 Discord 抓取並
 
 | `type` | 欄位 | 說明 |
 | :--- | :--- | :--- |
-| `reply` | `{ id, type, source_message_id, content, tool_calls?, memory_proposals?, via? }` | `content` 為回覆文字；有工具呼叫時附 `tool_calls`，有記憶提議時附 `memory_proposals`（daemon 只在該訊息 `allowWrite` 時收錄），朋友的 Muse 有參與時附 `via`：`friend`（代答）、`collab`（整合兩邊答案）、`solo`（問過但沒回應），其餘情況省略。 |
+| `reply` | `{ id, type, source_message_id, content, tool_calls?, memory_proposals?, via?, files? }` | `content` 為回覆文字；有工具呼叫時附 `tool_calls`，有記憶提議時附 `memory_proposals`（daemon 只在該訊息 `allowWrite` 時收錄），朋友的 Muse 有參與時附 `via`：`friend`（代答）、`collab`（整合兩邊答案）、`solo`（問過但沒回應），其餘情況省略；有檔案時附 `files: [{ id, name, size, sha256 }]`（依 Muse 指定的順序，`sha256` 為小寫十六進位）。 |
 | `typing` | `{ id, type, source_message_id }` | 舊行為不變。 |
-| `progress` | `{ id, type, source_message_id, stage, label? }` | `stage` 為 `claimed`（claim 自動寫入）／`thinking`／`searching`／`drafting`，以及 `handover`（朋友的 Muse 已接手）／`handback`（朋友不代答，改等原本的 Muse）；`label` 選填 ≤ 60 字（前後空白去除、控制字元移除）。同一來源最多保留最新一筆未拉取進度（刪舊插新）。 |
+| `progress` | `{ id, type, source_message_id, stage, label? }` | `stage` 為 `claimed`（claim 自動寫入）／`thinking`／`searching`／`drafting`／`making_file`，以及 `handover`（朋友的 Muse 已接手）／`handback`（朋友不代答，改等原本的 Muse）；`label` 選填 ≤ 60 字（前後空白去除、控制字元移除）。同一來源最多保留最新一筆未拉取進度（刪舊插新）。 |
 | `admin_result` | `{ id, type, source_message_id (= request_id), ok, detail?, data? }` | 只由 `admin_queue` 任務產生（含逾時／`not_supported` 自動回報）；`detail` ≤ 4000 字、`data` 為 JSON 值。結果僅供 App 讀取，絕不進 Discord。 |
 | `ack` | `{ id, type, source_message_id }` | Muse 決定不回覆；daemon 據此刪除進度佔位訊息。同一訊息只會有一筆。 |
-| `expired` | `{ id, type, source_message_id }` | 訊息領取達 5 次仍未處理而過期時發出一次（同一來源去重）；daemon 據此把佔位訊息改為逾時提示。 |
+| `expired` | `{ id, type, source_message_id }` | 訊息領取達 5 次仍未處理，或超過檔案製作時間而過期時發出一次（同一來源去重）；daemon 據此把佔位訊息改為逾時提示。 |
 
-- `progress` 與 `admin_result` 的結構化欄位序列化存於既有 `outbox.content` 欄；`reply.tool_calls`／`reply.memory_proposals` 存於可為空的 `outbox.tool_calls`／`outbox.memory_proposals` 欄（Worker 啟動時以安全 `ALTER TABLE` 自動遷移舊 Durable Object，無需手動重建）。
+- `progress` 與 `admin_result` 的結構化欄位序列化存於既有 `outbox.content` 欄；`reply.tool_calls`／`reply.memory_proposals`／`reply.files` 存於可為空的 `outbox.tool_calls`／`outbox.memory_proposals`／`outbox.files` 欄（Worker 啟動時以安全 `ALTER TABLE` 自動遷移舊 Durable Object，無需手動重建）。
 - **向後相容**：舊版 Muse watcher 仍可照常 `claim`／`reply`／`ack`；舊版 daemon 會忽略不認識的 outbox item 類型與新增欄位並照常 ack。`museClaim` 自動產生的 `progress` 讓未更新 watcher 也能立即顯示已領取。既有 `reply`／`typing` 行為不變。
-- 被 claim 的訊息在租約到期前不會再交給 Muse；租約到期會重新排隊，第 5 次仍未處理就作廢。回覆、ack 或 admin_result 之後，訊息內容立即從 Worker 刪除；任何 inbox／outbox 資料最多保留 24 小時。
+- 被 claim 的訊息在租約到期前不會再交給 Muse；租約到期會重新排隊，第 5 次仍未處理就作廢。回覆、ack 或 admin_result 之後，訊息內容立即從 Worker 刪除；任何 inbox／outbox 資料和檔案最多保留 24 小時（清理時機與復原資料見「傳送檔案」的「刪除」）。
 
 ## 部署（一次性）
 ```powershell

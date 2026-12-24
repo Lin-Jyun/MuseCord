@@ -6,7 +6,7 @@ import type { TrustScope } from './filter.ts';
 import type { Logger } from './logger.ts';
 import { sanitizeProgressLabel, type PrivacyScanOptions } from './privacy.ts';
 
-export type TaskStage = 'queued' | 'relayed' | 'claimed' | 'thinking' | 'searching' | 'drafting' | 'handover' | 'consulting' | 'sending';
+export type TaskStage = 'queued' | 'relayed' | 'claimed' | 'thinking' | 'searching' | 'drafting' | 'handover' | 'consulting' | 'making_file' | 'sending_file' | 'sending';
 
 export interface ActiveTask {
   source_message_id: string;
@@ -187,8 +187,8 @@ export class ProgressManager {
     const seconds = elapsedOverride ?? Math.max(0, Math.floor((this.now() - task.startedAtMs) / 1000));
     const who = this.personaTag(task);
     const friend = c.relay.fallback.friend_name;
-    // These stages say who everyone is waiting for; the generic "slow" text would hide that.
-    const plain = ['queued', 'relayed', 'handover', 'consulting'].includes(task.stage);
+    // These stages say what everyone is waiting for; the generic "slow" text would hide that.
+    const plain = ['queued', 'relayed', 'handover', 'consulting', 'making_file', 'sending_file'].includes(task.stage);
     const slow = seconds >= c.progress.slow_threshold_seconds && !plain;
     let text: string;
     if (slow) {
@@ -218,6 +218,12 @@ export class ProgressManager {
           break;
         case 'consulting':
           text = `🤝 正在請教${friend}的 Muse，之後會整合答案…（${seconds} 秒）`;
+          break;
+        case 'making_file':
+          text = `📄 Muse（${who}）正在製作檔案…（${seconds} 秒）`;
+          break;
+        case 'sending_file':
+          text = `📤 正在私訊檔案…（${seconds} 秒）`;
           break;
         case 'sending':
           text = `📤 正在送出回覆…（${seconds} 秒）`;
@@ -391,6 +397,35 @@ export class ProgressManager {
       });
     }
     this.removeTask(sourceId);
+  }
+
+  /**
+   * File delivery result: always edits in place. `null` just deletes the progress message.
+   * Returns false when Discord did not take it and trying again is safe. An edit or delete may be
+   * repeated; a new post may not once its outcome is unclear, so `beforePost` runs right before one.
+   */
+  async finish(sourceId: string, text: string | null, beforePost?: () => void): Promise<boolean> {
+    const { channelId, placeholderId } = await this.currentPlaceholder(sourceId);
+    let done = true;
+    if (channelId && text === null) {
+      if (placeholderId) done = (await this.o.rest.deleteMessage(channelId, placeholderId)).ok;
+    } else if (channelId && text !== null) {
+      const edited = placeholderId
+        ? await this.o.rest.editMessage(channelId, placeholderId, { content: text, mentionRepliedUser: false })
+        : null;
+      if (!edited || (edited.kind === 'failed' && (edited.status === 404 || edited.status === 403))) {
+        beforePost?.();
+        const posted = await this.o.rest.createMessage(channelId, {
+          content: text,
+          nonce: newNonce(),
+          replyToMessageId: sourceId,
+          mentionRepliedUser: false,
+        });
+        done = posted.kind !== 'failed';
+      } else done = edited.kind === 'sent';
+    }
+    this.removeTask(sourceId);
+    return done;
   }
 
   /** Reply send failed/ambiguous: leave a clear error in the placeholder instead of a stuck progress. */

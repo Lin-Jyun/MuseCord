@@ -782,6 +782,17 @@ legend {
   --label-9: "操作";
 }
 
+.delivery-wrapper {
+  margin-block-start: 1rem;
+}
+
+.audit-table.delivery-table {
+  --label-2: "狀態";
+  --label-3: "檔案數";
+  --label-4: "大小";
+  --label-5: "錯誤碼";
+}
+
 .audit-table caption {
   text-align: start;
   padding: 0.65rem 0.9rem;
@@ -826,6 +837,7 @@ legend {
 
 @container (width < 720px) {
   .audit-table,
+  .audit-table caption,
   .audit-table thead,
   .audit-table tbody,
   .audit-table tr,

@@ -61,6 +61,7 @@ const DEFAULT_CONFIG = {
     url: null,
     poll_interval_ms: 3000,
     fallback: { enabled: false, friend_name: "朋友", allow_dm: false, collab_guests: false, wait_seconds: 180, daily_limit: 20 },
+    files: { enabled: false },
   },
   access: {
     friends: { enabled: false, user_ids: [] },
@@ -163,6 +164,28 @@ const auditRecords = [
   },
 ];
 
+const fileDeliveries = [
+  ["sent", 2, 3_460_300, null],
+  ["queued", 1, 48_200, null],
+  ["sending", 1, 20_971_520, null],
+  ["unknown", 1, 512_000, "timeout"],
+  ["blocked", 1, 900, null],
+  ["declined", 1, 120_000, null],
+  ["failed", 1, 240_000, "dm_closed"],
+  ["failed", 3, 1_048_576, "file_missing"],
+  ["failed", 1, 73_000, "file_mismatch"],
+  ["failed", 5, 20_000_000, "invalid_files"],
+  ["failed", 1, 64_000, "expired"],
+].map(([status, file_count, total_bytes, error_code], i) => ({
+  source_message_id: String(1320000000000000100n + BigInt(i)),
+  status,
+  file_count,
+  total_bytes,
+  error_code,
+  created_at: nowIso,
+  updated_at: nowIso,
+}));
+
 function sendFrame(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
@@ -217,6 +240,7 @@ function getStatusSnapshot() {
       last_poll_at: relayHealth.last_poll_at,
       pending_inbox: relayHealth.pending_inbox,
       friend: { supported: true, collab: true, token_set: true, last_seen_at: null },
+      files: { supported: true },
     },
   };
 }
@@ -428,7 +452,11 @@ function validateAndMergeConfig(patch) {
       ...next.relay,
       ...patch.relay,
       fallback: { ...next.relay.fallback, ...patch.relay.fallback },
+      files: { ...next.relay.files, ...patch.relay.files },
     };
+    if (typeof r.files.enabled !== "boolean") {
+      return { error: { code: "invalid_params", message: "relay.files.enabled 必須為布林值。" } };
+    }
     if (r.url !== null && r.url !== "") {
       if (typeof r.url !== "string" || !/^https:\/\/.+/i.test(r.url)) {
         return {
@@ -693,7 +721,7 @@ function handleRequest(req) {
       if (params.status) {
         list = list.filter((r) => r.status === params.status);
       }
-      return sendFrame({ id, result: { records: list.slice(0, limit) } });
+      return sendFrame({ id, result: { records: list.slice(0, limit), file_deliveries: fileDeliveries.slice(0, limit) } });
     }
 
     case "audit.resolve": {

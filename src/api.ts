@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppPaths,
+  AuditListResult,
   AuditRecord,
   Config,
   MemoryAdminResult,
@@ -74,7 +75,7 @@ export const api = {
   restartBot: () => daemonCall<{ ok: true }>("bot.restart"),
   testMuse: () => daemonCall<MuseTestResult>("muse.test"),
   listAudit: (opts: { limit?: number; status?: ReplyStatus } = {}) =>
-    daemonCall<{ records: AuditRecord[] }>("audit.list", opts),
+    daemonCall<AuditListResult>("audit.list", opts),
   resolveAudit: (
     source_message_id: string,
     chunk_index: number,

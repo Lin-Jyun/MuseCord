@@ -17,6 +17,15 @@ export interface OutboxItem {
   data?: unknown;
   /** The friend's Muse answered alone (friend), was merged in (collab), or gave no answer (solo). */
   via?: string;
+  /** Files Muse uploaded for this reply, in its order; `content` may be missing then. */
+  files?: RelayFile[];
+}
+
+export interface RelayFile {
+  id: string;
+  name: string;
+  size: number;
+  sha256: string;
 }
 
 export interface RelayClientOptions {
@@ -38,6 +47,15 @@ export interface RelayClientOptions {
   ) => Promise<void>;
   /** Watch the Worker for handover support while the feature is on. */
   friendEnabled?: () => boolean;
+  /** Likewise for file delivery. */
+  filesEnabled?: () => boolean;
+  /** A reply with files (not validated yet). Must be durable on return: the item is acknowledged next. */
+  onFiles?: (
+    sourceId: string,
+    content: string,
+    files: RelayFile[],
+    memoryProposals?: Array<{ content: string; scope_hint?: string }>,
+  ) => void;
   onTyping: (sourceId: string) => Promise<void>;
   onPushed?: (sourceIds: string[]) => void;
   onProgress?: (sourceId: string, stage: string, label: string | null) => void;
@@ -57,6 +75,8 @@ export interface RelayStatus {
   pending_inbox: number;
   /** Handover to a friend's Muse; null = not known yet. */
   friend: FriendStatus;
+  /** File delivery; null = not known yet. */
+  files: { supported: boolean | null };
 }
 
 export type ReplyVia = 'friend' | 'collab' | 'solo';
@@ -70,7 +90,8 @@ export interface FriendStatus {
 }
 
 const PUSH_BATCH = 20;
-const FRIEND_CHECK_MS = 60_000;
+const HEALTH_CHECK_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 300_000;
 /** Matches the Worker's per-message limit (relay/src/hub.ts LIMITS.payloadBytes). */
 export const RELAY_PAYLOAD_LIMIT = 32_768;
 
@@ -88,7 +109,9 @@ export class RelayClient {
   private kickRequested = false;
   private state: { ok: boolean | null; detail: string | null; last_poll_at: string | null } = { ok: null, detail: null, last_poll_at: null };
   private friend: FriendStatus = { supported: null, collab: null, token_set: null, last_seen_at: null };
-  private friendCheckedAt = 0;
+  private files: { supported: boolean | null; url: string | null } = { supported: null, url: null };
+  private healthCheckedAt = 0;
+  private readonly downloads = new Set<AbortController>();
 
   constructor(o: RelayClientOptions) {
     this.o = o;
@@ -100,7 +123,17 @@ export class RelayClient {
   }
 
   status(): RelayStatus {
-    return { configured: this.configured, ...this.state, pending_inbox: this.o.store.relayPendingCount(), friend: { ...this.friend } };
+    return { configured: this.configured, ...this.state, pending_inbox: this.o.store.relayPendingCount(), friend: { ...this.friend }, files: { supported: this.filesKnown } };
+  }
+
+  /** What was learned about another Worker says nothing about the current one. */
+  private get filesKnown(): boolean | null {
+    return this.files.url === this.o.getUrl() ? this.files.supported : null;
+  }
+
+  /** True only when the Worker is known to support it: Muse must never be offered what cannot work. */
+  get filesSupported(): boolean {
+    return this.filesKnown === true;
   }
 
   /** False only when the Worker is known to be too old. */
@@ -113,11 +146,11 @@ export class RelayClient {
   }
 
   /** Settings or Worker may have changed: look again on the next tick. */
-  recheckFriend(): void {
-    this.friendCheckedAt = 0;
+  recheckWorker(): void {
+    this.healthCheckedAt = 0;
   }
 
-  private readFriend(health: any): void {
+  private readHealth(health: any, url: string | null): void {
     const has = (f: string) => Array.isArray(health?.features) && health.features.includes(f);
     const next: FriendStatus = {
       supported: has('friend_fallback'),
@@ -125,16 +158,20 @@ export class RelayClient {
       token_set: typeof health?.friend_token_set === 'boolean' ? health.friend_token_set : null,
       last_seen_at: typeof health?.friend_last_seen_at === 'string' ? health.friend_last_seen_at : null,
     };
-    const changed = JSON.stringify(next) !== JSON.stringify(this.friend);
+    const files = { supported: has('file_delivery'), url };
+    const changed = JSON.stringify([next, files]) !== JSON.stringify([this.friend, this.files]);
     this.friend = next;
+    this.files = files;
     if (changed) this.o.onStatus();
   }
 
-  private async checkFriend(): Promise<void> {
-    if (!this.o.friendEnabled?.() || Date.now() - this.friendCheckedAt < FRIEND_CHECK_MS) return;
-    this.friendCheckedAt = Date.now();
+  private async checkHealth(): Promise<void> {
+    if (!this.o.friendEnabled?.() && !this.o.filesEnabled?.()) return;
+    if (Date.now() - this.healthCheckedAt < HEALTH_CHECK_MS) return;
+    this.healthCheckedAt = Date.now();
+    const url = this.o.getUrl();
     try {
-      this.readFriend((await this.call('GET', 'daemon/health')).json);
+      this.readHealth((await this.call('GET', 'daemon/health')).json, url);
     } catch { /* push and pull already report connection problems */ }
   }
 
@@ -148,6 +185,7 @@ export class RelayClient {
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    for (const ac of this.downloads) ac.abort();
   }
 
   /** Queue a trusted inbound message for Muse and push it promptly. */
@@ -176,24 +214,66 @@ export class RelayClient {
     if (changed) this.o.onStatus();
   }
 
-  private async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; json: any }> {
+  private request(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: unknown): Promise<Response> {
     const url = this.o.getUrl();
     const token = this.o.getToken();
     if (!url || !token) throw new RelayError('尚未設定中繼網址或金鑰', 0);
-    const res = await this.fetchImpl(new URL(path, url.endsWith('/') ? url : url + '/').toString(), {
+    return this.fetchImpl(new URL(path, url.endsWith('/') ? url : url + '/').toString(), {
       method,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: 'error',
-      signal: AbortSignal.timeout(this.o.timeoutMs ?? 15_000),
+      signal,
     });
+  }
+
+  private refuse(res: Response): void {
+    if (res.status === 401 || res.status === 403) throw new RelayError('中繼金鑰錯誤（Worker 拒絕 DAEMON_TOKEN）', res.status);
+    if (!res.ok) throw new RelayError(`中繼回應 HTTP ${res.status}`, res.status);
+  }
+
+  private async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; json: any }> {
+    const res = await this.request(method, path, AbortSignal.timeout(this.o.timeoutMs ?? 15_000), body);
     let json: any = null;
     try {
       json = await res.json();
     } catch { /* empty body */ }
-    if (res.status === 401 || res.status === 403) throw new RelayError('中繼金鑰錯誤（Worker 拒絕 DAEMON_TOKEN）', res.status);
-    if (!res.ok) throw new RelayError(`中繼回應 HTTP ${res.status}`, res.status);
+    this.refuse(res);
     return { status: res.status, json };
+  }
+
+  /** One file into memory, never reading past its declared size. */
+  async downloadFile(fileId: string, size: number): Promise<Uint8Array> {
+    const ac = new AbortController();
+    this.downloads.add(ac);
+    try {
+      const signal = AbortSignal.any([ac.signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]);
+      const res = await this.request('GET', `daemon/file?id=${encodeURIComponent(fileId)}`, signal);
+      if (!res.ok) await res.body?.cancel().catch(() => undefined);
+      this.refuse(res);
+      const data = new Uint8Array(size);
+      let got = 0;
+      const reader = res.body?.getReader();
+      while (reader) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (got + value.length > size) {
+          void reader.cancel().catch(() => undefined);
+          throw new FileMismatchError();
+        }
+        data.set(value, got);
+        got += value.length;
+      }
+      if (got !== size) throw new FileMismatchError();
+      return data;
+    } finally {
+      this.downloads.delete(ac);
+    }
+  }
+
+  /** Whatever the outcome, the Worker no longer needs this message's files. */
+  async filesDone(sourceId: string): Promise<void> {
+    await this.call('POST', 'daemon/files/done', { source_message_id: sourceId });
   }
 
   private async tick(): Promise<void> {
@@ -217,7 +297,7 @@ export class RelayClient {
     } catch (err) {
       failure ??= describe(err);
     }
-    await this.checkFriend();
+    await this.checkHealth();
     try {
       if (failure) {
         this.setState(false, failure);
@@ -290,6 +370,15 @@ export class RelayClient {
             data: item.data,
           });
           done.push(item.id);
+        } else if (item.type === 'reply' && !item.via && Array.isArray(item.files) && item.files.length > 0) {
+          // tool_calls never come with files; anything claiming otherwise is ignored.
+          this.o.onFiles?.(
+            item.source_message_id,
+            typeof item.content === 'string' ? item.content : '',
+            item.files,
+            Array.isArray(item.memory_proposals) ? item.memory_proposals : undefined,
+          );
+          done.push(item.id);
         } else if (item.type === 'reply' && typeof item.content === 'string') {
           await this.o.onReply(
             item.source_message_id,
@@ -313,9 +402,10 @@ export class RelayClient {
 
   async test(): Promise<{ ok: boolean; detail: string; latency_ms: number }> {
     const started = Date.now();
+    const url = this.o.getUrl();
     try {
       const { json } = await this.call('GET', 'daemon/health');
-      this.readFriend(json);
+      this.readHealth(json, url);
       const detail = `中繼正常：Muse 待處理 ${Number(json?.inbox_pending ?? 0)} 則，Muse 最近一次領取：${json?.muse_last_seen_at ?? '尚未'}`;
       this.setState(true, detail);
       return { ok: true, detail, latency_ms: Date.now() - started };
@@ -352,6 +442,9 @@ export class RelayClient {
     }
   }
 }
+
+/** The bytes are not the file the Worker announced. */
+export class FileMismatchError extends Error {}
 
 export class RelayError extends Error {
   readonly status: number;

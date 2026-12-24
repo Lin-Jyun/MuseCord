@@ -27,6 +27,12 @@ export interface RelayConfig {
   poll_interval_ms: number;
   /** 朋友的 Muse 代答；舊後端可能尚未回傳。 */
   fallback?: FallbackConfig;
+  /** 傳送檔案；舊後端可能尚未回傳，視為關閉。 */
+  files?: FilesConfig;
+}
+
+export interface FilesConfig {
+  enabled: boolean;
 }
 
 export interface FallbackConfig {
@@ -185,6 +191,8 @@ export type ActiveTaskStage =
   | "drafting"
   | "handover"
   | "consulting"
+  | "making_file"
+  | "sending_file"
   | "sending";
 
 /** 進行中的思考任務；只含階段與安全標籤，不含任何對話原文。 */
@@ -248,6 +256,8 @@ export interface StatusSnapshot {
     pending_inbox: number;
     /** 朋友的 Muse 代答狀態；null 表示還不知道，舊後端可能尚未回傳。 */
     friend?: { supported: boolean | null; collab?: boolean | null; token_set: boolean | null; last_seen_at: string | null };
+    /** Worker 是否支援傳送檔案；null 表示還不知道，舊後端可能尚未回傳。 */
+    files?: { supported: boolean | null };
   };
   /** v0.3.0：Bot 已加入的伺服器清單；舊後端可能尚未回傳。 */
   joined_guilds?: JoinedGuild[];
@@ -283,6 +293,32 @@ export interface AuditRecord {
   created_at: string;
   updated_at: string;
   duration_ms: number | null;
+}
+
+export type FileDeliveryStatus =
+  | "queued"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "unknown"
+  | "blocked"
+  | "declined";
+
+/** 檔案傳送紀錄；不含檔名與內容。 */
+export interface FileDeliveryRecord {
+  source_message_id: string;
+  status: FileDeliveryStatus;
+  file_count: number;
+  total_bytes: number;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuditListResult {
+  records: AuditRecord[];
+  /** 舊後端可能尚未回傳。 */
+  file_deliveries?: FileDeliveryRecord[];
 }
 
 export interface VaultStatus {
