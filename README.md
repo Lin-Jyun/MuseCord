@@ -28,7 +28,7 @@
   - 支援 `owner_dm_only`／`owner_only`／`readonly` 寫入策略、一鍵鎖定與 AI 記憶提議審核佇列。
 - **獨立 YouTube 音樂引擎**：`music-engine` 子行程（`@discordjs/voice` + DAVE E2EE + Opus + `yt-dlp` + `ffmpeg` + `deno`），引擎崩潰不影響文字 Bot。
 - **一起看畫面（實驗功能，預設關閉）**：點歌時附上連結，在語音通話裡看與歌聲同步的影片。需自行部署獨立的 Worker，見 [theater/README.md](theater/README.md)。
-- **系統匣常駐與簽章自動更新**：關閉主視窗自動縮小至系統匣，並定時檢查 GitHub Releases 簽章更新。
+- **系統匣常駐與簽章自動更新**：關閉主視窗自動縮小至系統匣，可選擇開機自動啟動（預設關閉），並定時檢查 GitHub Releases 簽章更新。
 
 ### 系統架構（Muse 中繼模式）
 
@@ -102,7 +102,7 @@ A desktop GUI to configure your Discord Bot, securely store credentials in Windo
   - Memory write policies (`owner_dm_only` / `owner_only` / `readonly`), one-click lock, and an approval queue for AI-proposed memories.
 - **Standalone YouTube Music Engine**: Isolated `music-engine` sidecar (`@discordjs/voice` + DAVE E2EE + Opus + `yt-dlp` + `ffmpeg` + `deno`) so engine crashes never affect the text bot.
 - **Watch Along (experimental, off by default)**: Song requests come with a link that opens the video inside the voice call, in sync with the bot's audio. Needs your own separate Worker; see [theater/README.md](theater/README.md) (Chinese).
-- **System Tray & Signed Auto-Updates**: Minimizes to the system tray on close and checks GitHub Releases for signed updates.
+- **System Tray & Signed Auto-Updates**: Minimizes to the system tray on close, can start with Windows (off by default), and checks GitHub Releases for signed updates.
 
 ### Architecture (Muse Relay Mode)
 

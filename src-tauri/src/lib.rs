@@ -1,3 +1,4 @@
+mod autostart;
 mod fsutil;
 mod invite;
 mod ipc;
@@ -330,6 +331,16 @@ async fn update_settings_set(
     updater.set_auto_update(auto_update).await
 }
 
+#[tauri::command]
+fn autostart_get() -> Result<bool, String> {
+    autostart::is_enabled()
+}
+
+#[tauri::command]
+fn autostart_set(enabled: bool) -> Result<bool, String> {
+    autostart::set_enabled(enabled)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -344,6 +355,10 @@ pub fn run() {
             let _ = vault::ensure_local_api_token();
 
             tray::setup_tray(app.handle())?;
+            // The window starts hidden (tauri.conf.json) so signing in to Windows never flashes it.
+            if !autostart::launched_at_login() {
+                tray::show_main_window(app.handle());
+            }
 
             let manager = DaemonManager::start(app.handle().clone());
             app.manage(manager);
@@ -384,6 +399,8 @@ pub fn run() {
             update_install,
             update_settings_get,
             update_settings_set,
+            autostart_get,
+            autostart_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MuseCord application");

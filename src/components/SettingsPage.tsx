@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
 import { copyTextToClipboard } from "../clipboard";
+import { AutostartCard } from "./AutostartCard";
 import { FriendFallbackCard } from "./FriendFallbackCard";
 import {
   resolveAllowedGuildIds,
@@ -2208,6 +2209,8 @@ export function SettingsPage({
           </span>
         </label>
       </div>
+
+      <AutostartCard onToast={onToast} />
 
       <div className="card form-stack" aria-labelledby="install-card-title">
         <h2 id="install-card-title" className="card-title">

@@ -148,6 +148,8 @@ export const api = {
   checkUpdate: () => invoke<UpdateCheckResult>("update_check"),
   installUpdate: (force?: boolean) =>
     invoke<void>("update_install", force === undefined ? {} : { force }),
+  getAutostart: () => invoke<boolean>("autostart_get"),
+  setAutostart: (enabled: boolean) => invoke<boolean>("autostart_set", { enabled }),
   getUpdateSettings: () => invoke<UpdateSettings>("update_settings_get"),
   setUpdateSettings: (auto_update: boolean) =>
     invoke<UpdateSettings>("update_settings_set", { auto_update }),
