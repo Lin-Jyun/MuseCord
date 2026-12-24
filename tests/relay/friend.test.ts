@@ -269,3 +269,14 @@ test('friend: the owner’s Muse gives up before the wait is over → offered at
   assert.deepEqual(s.items('expired').map((i) => i.source_message_id), [ID2]);
   s.hub.friendReply({ source_message_id: ID, content: 'ok' });
 });
+
+test('friend: at the daily limit, a waiting message never blocks re-claiming one already handed over', () => {
+  const s = setup();
+  s.hub.daemonInbox({ messages: [msg(ID, { fallback: { wait_seconds: 480, daily_limit: 1 } })] });
+  s.tick(1);
+  s.hub.daemonInbox({ messages: [msg(ID2, { fallback: { wait_seconds: 420, daily_limit: 1 } })] });
+  s.tick(7 * MIN);
+  assert.deepEqual(s.friend({ lease_seconds: 60 }).map((m) => m.messageId), [ID2]);
+  s.tick(MIN + 1);
+  assert.deepEqual(s.friend().map((m) => m.messageId), [ID2], 'its lease lapsed; the older one is over the limit');
+});

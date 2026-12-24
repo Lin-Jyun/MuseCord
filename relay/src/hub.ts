@@ -432,7 +432,7 @@ export class Hub {
     const rows = this.rows(
       `SELECT source_message_id, payload, daily_limit, offered_at FROM fallback
        WHERE (status = 'waiting' AND available_at <= ?) OR (status = 'claimed' AND claim_until < ?)
-       ORDER BY created_at LIMIT ?`,
+       ORDER BY offered_at IS NULL, created_at LIMIT ?`,
       t, t, max,
     );
     let used = Number(this.rows(`SELECT COUNT(*) AS n FROM fallback WHERE offered_at > ?`, t - 86_400_000)[0].n);
