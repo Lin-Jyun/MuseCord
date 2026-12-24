@@ -1,4 +1,5 @@
 // HTTP layer (auth, routing, body limits, error mapping). Kept free of Workers-only imports so it can be tested in Node.
+import { exactLength, proxyAttachment } from './attachment.ts';
 import type { FileStore } from './files.ts';
 import { HubError, LIMITS } from './hub.ts';
 import { proxyImage, type FetchLike } from './image.ts';
@@ -29,6 +30,7 @@ const ROUTES: Record<string, { role: 'daemon' | 'muse' | 'friend'; op: string }>
   'POST /muse/admin/claim': { role: 'muse', op: 'muse.adminClaim' },
   'POST /muse/admin/result': { role: 'muse', op: 'muse.adminResult' },
   'GET /muse/image': { role: 'muse', op: 'muse.image' },
+  'GET /muse/attachment': { role: 'muse', op: 'muse.attachment' },
   'POST /muse/ack': { role: 'muse', op: 'muse.ack' },
   'GET /muse/health': { role: 'muse', op: 'health' },
   'POST /friend/claim': { role: 'friend', op: 'friend.claim' },
@@ -93,7 +95,7 @@ export async function readLimited(req: Request, max = MAX_BODY): Promise<string 
 }
 
 export async function handle(
-  req: Request, env: RouterEnv, call: HubCall, fetchImpl: FetchLike = (u, i) => fetch(u, i), files?: FileStore,
+  req: Request, env: RouterEnv, call: HubCall, fetchImpl: FetchLike = (u, i) => fetch(u, i), files?: FileStore, exactly = exactLength,
 ): Promise<Response> {
   const url = new URL(req.url);
   const waker = req.method === 'GET' ? /^\/(muse|friend)\/wake\//.exec(url.pathname)?.[1] as 'muse' | 'friend' | undefined : undefined;
@@ -142,11 +144,11 @@ export async function handle(
         },
       });
     }
-    if (route.op === 'muse.image') {
+    if (route.op === 'muse.image' || route.op === 'muse.attachment') {
       // The hub decides which stored link (if any) may be opened; callers can only name a message and an index.
       const n = url.searchParams.get('n') ?? '';
-      const grant = (await call(route.op, { source_message_id: url.searchParams.get('id'), index: /^\d$/.test(n) ? Number(n) : null }, 0)) as { url: string };
-      return await proxyImage(grant.url, fetchImpl);
+      const grant = (await call(route.op, { source_message_id: url.searchParams.get('id'), index: /^\d$/.test(n) ? Number(n) : null }, 0)) as { url: string; size: number };
+      return route.op === 'muse.image' ? await proxyImage(grant.url, fetchImpl) : await proxyAttachment(grant.url, grant.size, fetchImpl, exactly);
     }
     const result = await call(route.op, body, Number(url.searchParams.get('limit') ?? 20));
     if (route.role === 'daemon' && route.op === 'health') {

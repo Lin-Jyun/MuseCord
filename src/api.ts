@@ -52,6 +52,7 @@ export async function daemonCall<T>(
     | "memory.update"
     | "memory.delete"
     | "memory.cloud_action"
+    | "files.clear_fingerprints"
     | "music.state"
     | "music.play"
     | "music.pause"
@@ -108,6 +109,9 @@ export const api = {
   deleteMemory: (id: string) => daemonCall<{ ok: true }>("memory.delete", { id }),
   memoryCloudAction: (input: { action: MemoryCloudAction; target?: string }) =>
     daemonCall<MemoryCloudActionResult>("memory.cloud_action", input),
+
+  clearFileFingerprints: () =>
+    daemonCall<{ ok: true; deleted: number }>("files.clear_fingerprints"),
 
   // ---- v0.3.0 音樂引擎（CONTRACT §15） ----
   getMusicState: () => daemonCall<MusicState>("music.state"),

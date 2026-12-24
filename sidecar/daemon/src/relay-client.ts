@@ -19,6 +19,8 @@ export interface OutboxItem {
   via?: string;
   /** Files Muse uploaded for this reply, in its order; `content` may be missing then. */
   files?: RelayFile[];
+  /** The text is about stored files: for a DM, never for the channel. */
+  private?: unknown;
 }
 
 export interface RelayFile {
@@ -47,15 +49,18 @@ export interface RelayClientOptions {
   ) => Promise<void>;
   /** Watch the Worker for handover support while the feature is on. */
   friendEnabled?: () => boolean;
-  /** Likewise for file delivery. */
+  /** Likewise for everything to do with files. */
   filesEnabled?: () => boolean;
-  /** A reply with files (not validated yet). Must be durable on return: the item is acknowledged next. */
+  /** A reply with files (neither they nor `via` validated yet). Must be durable on return: the item is acknowledged next. */
   onFiles?: (
     sourceId: string,
     content: string,
     files: RelayFile[],
     memoryProposals?: Array<{ content: string; scope_hint?: string }>,
+    via?: string,
   ) => void;
+  /** A text that must not appear in a channel (not validated yet). Must be durable on return, like `onFiles`. */
+  onPrivate?: (sourceId: string, content: string, via?: string) => Promise<void>;
   onTyping: (sourceId: string) => Promise<void>;
   onPushed?: (sourceIds: string[]) => void;
   onProgress?: (sourceId: string, stage: string, label: string | null) => void;
@@ -75,8 +80,8 @@ export interface RelayStatus {
   pending_inbox: number;
   /** Handover to a friend's Muse; null = not known yet. */
   friend: FriendStatus;
-  /** File delivery; null = not known yet. */
-  files: { supported: boolean | null };
+  /** File delivery, the same for other people (`guests`) and for `!協作` (`collab`), the Owner's attachments (`receive`), and storage; null = not known yet. */
+  files: Record<'supported' | 'guests' | 'receive' | 'storage' | 'collab', boolean | null>;
 }
 
 export type ReplyVia = 'friend' | 'collab' | 'solo';
@@ -88,6 +93,8 @@ export interface FriendStatus {
   token_set: boolean | null;
   last_seen_at: string | null;
 }
+
+const NOTHING_KNOWN: RelayStatus['files'] = { supported: null, guests: null, receive: null, storage: null, collab: null };
 
 const PUSH_BATCH = 20;
 const HEALTH_CHECK_MS = 60_000;
@@ -109,7 +116,7 @@ export class RelayClient {
   private kickRequested = false;
   private state: { ok: boolean | null; detail: string | null; last_poll_at: string | null } = { ok: null, detail: null, last_poll_at: null };
   private friend: FriendStatus = { supported: null, collab: null, token_set: null, last_seen_at: null };
-  private files: { supported: boolean | null; url: string | null } = { supported: null, url: null };
+  private files: { known: RelayStatus['files']; url: string | null } = { known: NOTHING_KNOWN, url: null };
   private healthCheckedAt = 0;
   private readonly downloads = new Set<AbortController>();
 
@@ -123,17 +130,36 @@ export class RelayClient {
   }
 
   status(): RelayStatus {
-    return { configured: this.configured, ...this.state, pending_inbox: this.o.store.relayPendingCount(), friend: { ...this.friend }, files: { supported: this.filesKnown } };
+    return { configured: this.configured, ...this.state, pending_inbox: this.o.store.relayPendingCount(), friend: { ...this.friend }, files: this.filesKnown };
   }
 
   /** What was learned about another Worker says nothing about the current one. */
-  private get filesKnown(): boolean | null {
-    return this.files.url === this.o.getUrl() ? this.files.supported : null;
+  private get filesKnown(): RelayStatus['files'] {
+    return { ...(this.files.url === this.o.getUrl() ? this.files.known : NOTHING_KNOWN) };
   }
 
   /** True only when the Worker is known to support it: Muse must never be offered what cannot work. */
   get filesSupported(): boolean {
-    return this.filesKnown === true;
+    return this.filesKnown.supported === true;
+  }
+
+  /** Likewise for files of other people: an older Worker would not check their type. */
+  get guestFilesSupported(): boolean {
+    return this.filesSupported && this.filesKnown.guests === true;
+  }
+
+  /** Likewise for files of `!協作`: an older Worker drops the terms without a word. */
+  get collabFilesSupported(): boolean {
+    return this.filesSupported && this.filesKnown.collab === true;
+  }
+
+  get storageSupported(): boolean {
+    return this.filesKnown.storage === true;
+  }
+
+  /** Null = not known yet. */
+  get receiveSupported(): boolean | null {
+    return this.filesKnown.receive;
   }
 
   /** False only when the Worker is known to be too old. */
@@ -158,7 +184,10 @@ export class RelayClient {
       token_set: typeof health?.friend_token_set === 'boolean' ? health.friend_token_set : null,
       last_seen_at: typeof health?.friend_last_seen_at === 'string' ? health.friend_last_seen_at : null,
     };
-    const files = { supported: has('file_delivery'), url };
+    const files = {
+      known: { supported: has('file_delivery'), guests: has('file_guests'), receive: has('file_receive'), storage: has('storage'), collab: has('file_collab') },
+      url,
+    };
     const changed = JSON.stringify([next, files]) !== JSON.stringify([this.friend, this.files]);
     this.friend = next;
     this.files = files;
@@ -370,13 +399,22 @@ export class RelayClient {
             data: item.data,
           });
           done.push(item.id);
-        } else if (item.type === 'reply' && !item.via && Array.isArray(item.files) && item.files.length > 0) {
+        } else if (item.type === 'reply' && Array.isArray(item.files) && item.files.length > 0) {
           // tool_calls never come with files; anything claiming otherwise is ignored.
           this.o.onFiles?.(
             item.source_message_id,
             typeof item.content === 'string' ? item.content : '',
             item.files,
             Array.isArray(item.memory_proposals) ? item.memory_proposals : undefined,
+            item.via ?? undefined,
+          );
+          done.push(item.id);
+        } else if (item.type === 'reply' && item.private !== undefined && item.private !== null && item.private !== false) {
+          // Whatever is odd about such an item, its text never takes the ordinary way into the channel.
+          await this.o.onPrivate?.(
+            item.source_message_id,
+            typeof item.content === 'string' ? item.content : '',
+            item.via ?? undefined, // no memory proposals: stored names must not end up in long-term memory
           );
           done.push(item.id);
         } else if (item.type === 'reply' && typeof item.content === 'string') {

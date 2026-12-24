@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LocalApi } from './api.ts';
-import { IMAGE_ONLY_PROMPT, selectImages } from './attachments.ts';
+import { FILE_ONLY_PROMPT, IMAGE_ONLY_PROMPT, OLD_WORKER_NOTICE, selectAttachments, selectImages } from './attachments.ts';
 import { ConfigError, type Config, type ConfigStore } from './config.ts';
-import type { ReplyStatus, Store } from './db.ts';
+import type { InboundRecord, ReplyStatus, Store } from './db.ts';
 import { DiscordRest, TokenRejectedError } from './discord-rest.ts';
-import { FILE_TERMS, FileDeliveryService } from './file-delivery.ts';
+import { requestSummary } from './file-approval.ts';
+import { FILE_TERMS, FileDeliveryService, GUEST_FILE_TERMS, GUEST_TOTAL_DAILY } from './file-delivery.ts';
+import { scanFiles } from './file-scan.ts';
 import { evaluateMessage, type DiscordMessage, type DropReason } from './filter.ts';
 import { FATAL_CLOSE_CODES, GatewayClient, type GatewayStatus, type SocketLike } from './gateway.ts';
 import { ReplyService, ResolveError } from './idempotency.ts';
@@ -16,6 +18,7 @@ import { conversationKey, RateLimiter } from './access.ts';
 import { parseFriendCommand, type FriendCommand } from './friend-commands.ts';
 import { announcement, builtinById, findPersona, parsePersonaCommand, personaList, type Persona } from './persona.ts';
 import { RelayClient } from './relay-client.ts';
+import { AttachmentFingerprints, areaFolder, OWNER_FOLDER, OWNER_PERSON } from './storage.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { MemoryManager, parseMemoryCommand, type MemoryCommand, type MemoryCommandContext } from './memory.ts';
 import { ProgressManager } from './progress.ts';
@@ -30,7 +33,7 @@ import {
 } from './privacy.ts';
 import { setPrivacyKeywords } from './logger.ts';
 
-export const DAEMON_VERSION = '0.6.0';
+export const DAEMON_VERSION = '0.7.0';
 
 export interface Secrets {
   discord_bot_token: string | null;
@@ -58,6 +61,9 @@ export interface DaemonOptions {
   typingIntervalMs?: number;
   /** Pause between attempts to fetch files from the relay. */
   fileRetryMs?: number;
+  scanFiles?: typeof scanFiles;
+  /** Longest check of one delivery, in ms. */
+  fileScanLimits?: { owner: number; guest: number };
   musicEngineCommand?: string[];
   musicEngineSpawn?: MusicManagerDeps['spawnImpl'];
   musicBinDir?: string;
@@ -96,6 +102,7 @@ export class Daemon {
   private readonly limiter = new RateLimiter();
   private readonly relay: RelayClient;
   private readonly files: FileDeliveryService;
+  private readonly attachmentPrints: AttachmentFingerprints;
   private readonly music: MusicManager;
   private readonly theater: TheaterClient;
   private readonly pendingMemoryAdmin = new Map<string, { action: 'list' | 'forget' | 'sync_policy' }>();
@@ -130,9 +137,7 @@ export class Daemon {
     if (this.recoveredUnknown > 0) o.logger.warn(`啟動時有 ${this.recoveredUnknown} 筆回覆停在 sending，已轉為 unknown`);
     o.store.prune();
     // The daemon lives in the tray for weeks: enforce retention hourly, not just at startup.
-    this.pruneTimer = setInterval(() => {
-      try { o.store.prune(); } catch (err) { o.logger.warn('清理過期資料失敗', err); }
-    }, 3_600_000);
+    this.pruneTimer = setInterval(() => this.hourly(), 3_600_000);
     this.pruneTimer.unref?.();
     this.rest = new DiscordRest({
       getToken: () => this.secrets?.discord_bot_token ?? null,
@@ -197,7 +202,10 @@ export class Daemon {
     this.api = new LocalApi({
       getApiToken: () => this.secrets?.local_api_token ?? null,
       health: () => this.health(),
-      reply: (id, content) => this.replies.reply(id, content),
+      reply: (id, content) => {
+        o.store.deleteFileRequest(id);
+        return this.replies.reply(id, content);
+      },
       typing: async (id) => {
         const inbound = o.store.getInbound(id);
         if (!inbound) return false;
@@ -217,26 +225,39 @@ export class Daemon {
       isActive: () => this.cfg.muse.kind === 'relay',
       onRejected: (id) => {
         this.o.logger.warn('訊息過大，中繼拒收', { id });
+        o.store.deleteFileRequest(id);
         void this.replies.reply(id, '⚠️ 這則訊息太長（加上人設後超過中繼上限），Muse 沒有收到。請縮短後再試一次。').catch(() => undefined);
       },
       getIntervalMs: () => this.cfg.relay.poll_interval_ms,
       friendEnabled: () => this.cfg.relay.fallback.enabled,
-      filesEnabled: () => this.cfg.relay.files.enabled,
-      onFiles: (id, content, files, memoryProposals) => {
-        this.keepMemoryProposals(id, memoryProposals);
-        this.files.accept(id, content, files);
+      filesEnabled: () => ((f) => f.enabled || f.receive || f.storage)(this.cfg.relay.files),
+      onFiles: (id, content, files, memoryProposals, via) => {
+        if (via === undefined || via === 'solo') this.keepMemoryProposals(id, memoryProposals);
+        this.files.accept(id, content, files, via);
       },
       onReply: async (id, content, toolCalls, memoryProposals, via) => {
-        const friend = this.cfg.relay.fallback.friend_name;
+        o.store.deleteFileRequest(id); // answered without files
         if (via === 'friend' || via === 'collab') {
           // Holds someone else's words: text only, clearly labelled, and through the same privacy gate.
-          const label = via === 'friend' ? `（由${friend}的 Muse 代答）` : `（和${friend}的 Muse 一起回答）`;
-          await this.deliverMuseResult(id, `${label}\n${content}`);
+          await this.deliverMuseResult(id, this.labelled(content, via));
           return;
         }
         this.keepMemoryProposals(id, memoryProposals);
-        const note = via === 'solo' && content.trim() ? `（${friend}的 Muse 沒有回應，以下是單獨回答）\n` : '';
-        await this.deliverMuseResult(id, note + content, toolCalls);
+        await this.deliverMuseResult(id, this.labelled(content, via), toolCalls);
+      },
+      onPrivate: async (id, content, via) => {
+        const inbound = o.store.getInbound(id);
+        if (!inbound?.storage_mode) {
+          this.o.logger.warn('收到不該私訊的文字，不傳送', { source_message_id: id });
+          o.store.deleteFileRequest(id);
+          if (inbound) await this.progress.ack(id);
+          return;
+        }
+        const usable = content.trim() !== '' && (via === undefined || via === 'collab' || via === 'solo');
+        const text = usable ? this.labelled(content, via) : content;
+        // Already private: an ordinary reply.
+        if (inbound.is_dm && usable) await this.deliverMuseResult(id, text);
+        else this.files.acceptText(id, text, usable);
       },
       onTyping: async (id) => {
         const inbound = o.store.getInbound(id);
@@ -255,9 +276,11 @@ export class Daemon {
         else if (stage === 'handback') this.progress.setStage(id, 'relayed');
       },
       onAck: async (id) => {
+        o.store.deleteFileRequest(id);
         await this.progress.ack(id);
       },
       onExpired: async (id) => {
+        o.store.deleteFileRequest(id);
         await this.progress.expire(id);
       },
       onAdminResult: (id, result) => this.handleMemoryAdminResult(id, result),
@@ -269,15 +292,45 @@ export class Daemon {
       relay: this.relay,
       progress: this.progress,
       logger: o.logger,
-      isAllowed: (authorId) => this.cfg.relay.files.enabled && this.cfg.trusted_sender_ids.includes(authorId),
+      isAllowed: (inbound, privateText) => this.mayReceive(inbound, privateText),
+      approveAll: () => this.cfg.relay.files.guest_approval,
+      getApprover: () => this.cfg.trusted_sender_ids[0] ?? null,
+      getFriendName: () => this.cfg.relay.fallback.friend_name,
       hasBotToken: () => !!this.secrets?.discord_bot_token,
-      checkPrivacy: (text) => {
-        const r = this.checkOutboundPrivacy({ is_dm: true, guild_id: null, trust_scope: 'owner' }, text);
-        return r.block ? r.category : null;
+      checkPrivacy: (text, guest) => {
+        // For someone else everything is checked, whatever the switch for built-in checks says.
+        const r = guest
+          ? scanPrivacy(this.withoutOwnLinks(text), { keywords: this.secrets?.privacy_keywords ?? [], builtinPiiBlock: true, personalPiiBlock: true, customKeywords: true })
+          : scanPrivacy(this.withoutOwnLinks(text), this.privacyScanOptions('dm', null, 'owner').options);
+        return r.blocked ? r.category : null;
       },
-      onBlocked: (id, category) => this.countPrivacyBlock(id, category, '已攔截一份可能含有私人資訊的檔案', '檔案沒有送出，也沒有保留檔名。'),
+      storageOn: () => this.storageOn(),
+      guestStorageOn: () => this.storageOn() && this.cfg.relay.files.guest_storage,
+      blockedText: () => this.cfg.privacy.blocked_placeholder_text,
+      scanFiles: o.scanFiles ?? scanFiles,
+      getKeywords: () => this.secrets?.privacy_keywords ?? [],
+      onBlocked: (id, category, privateText) => (privateText
+        ? this.countPrivacyBlock(id, category, '已攔截一則可能含有私人資訊的私訊', '訊息沒有送出，也沒有保留內容。')
+        : this.countPrivacyBlock(id, category, '已攔截一份可能含有私人資訊的檔案', '檔案沒有送出，也沒有保留檔名。')),
+      onApprovalNeeded: () => this.notify('info', '有一份檔案等你確認', '請到 Discord 的 MuseCord 私訊查看。'),
       onChange: () => this.scheduleStatus(),
       retryMs: o.fileRetryMs,
+      scanLimits: o.fileScanLimits,
+    });
+    this.attachmentPrints = new AttachmentFingerprints({
+      fetchImpl: o.fetchImpl ?? fetch,
+      logger: o.logger,
+      retryMs: o.fileRetryMs,
+      isOn: () => this.storageOn(),
+      pending: {
+        add: (attachments, since) => o.store.addPendingFingerprints(attachments, since),
+        list: () => o.store.pendingFingerprints(),
+        remove: (id) => o.store.dropPendingFingerprints(id),
+        clear: () => o.store.dropPendingFingerprints(),
+      },
+      save: (sha256, since) => {
+        if (!this.closed && this.storageOn()) o.store.claimFingerprints([sha256], OWNER_PERSON, since);
+      },
     });
   }
 
@@ -358,7 +411,7 @@ export class Daemon {
     return search.blocked ? { block: true as const, category: search.category } : { block: false as const };
   }
 
-  private countPrivacyBlock(sourceId: string, category: PrivacyCategory, title: string, body: string) {
+  private countPrivacyBlock(sourceId: string, category: string, title: string, body: string) {
     this.counters.privacy_blocked++;
     // Only metadata is ever logged: never the keyword, matched text or reply content.
     this.o.logger.warn('回覆已由隱私閘門攔截', { source_message_id: sourceId, category });
@@ -378,6 +431,28 @@ export class Daemon {
       this.progress.complete(inbound.source_message_id);
       return { replyMessageId: null, httpStatus: null };
     }
+  }
+
+  /** Who took part in a `!協作` answer, or answered in the Owner's place. */
+  private labelled(content: string, via?: string): string {
+    const friend = this.cfg.relay.fallback.friend_name;
+    if (via === 'friend') return `（由${friend}的 Muse 代答）\n${content}`;
+    if (via === 'collab') return `（和${friend}的 Muse 一起回答）\n${content}`;
+    return via === 'solo' && content.trim() ? `（${friend}的 Muse 沒有回應，以下是單獨回答）\n${content}` : content;
+  }
+
+  /** Public for tests: what a program that runs for weeks has to do now and then. */
+  hourly(): void {
+    try {
+      this.o.store.prune();
+      if (this.secrets) this.attachmentPrints.resume();
+    } catch (err) {
+      this.o.logger.warn('清理過期資料失敗', err);
+    }
+  }
+
+  private storageOn(): boolean {
+    return this.cfg.muse.kind === 'relay' && this.cfg.relay.files.storage;
   }
 
   /** Memories Muse suggested along with a relay reply; the memory policy decides whether they are kept. */
@@ -545,6 +620,7 @@ export class Daemon {
     };
     this.registerSecrets();
     this.files.resume();
+    this.attachmentPrints.resume();
     this.relay.start();
     this.music.sync();
 
@@ -830,6 +906,7 @@ export class Daemon {
     this.theater.stop();
     await this.music.shutdown();
     for (const ac of this.inflight) ac.abort();
+    this.attachmentPrints.stop();
     const filesStopped = this.files.stop(); // before the relay, whose stop aborts a running download
     this.relay.stop();
     this.gateway?.stop();
@@ -1012,6 +1089,9 @@ export class Daemon {
         this.onMusicVoiceServer(d);
         break;
       }
+      case 'INTERACTION_CREATE':
+        this.files.onInteraction(d);
+        break;
       case 'MESSAGE_CREATE':
         this.onMessage(d as DiscordMessage);
         break;
@@ -1080,6 +1160,7 @@ export class Daemon {
     }
 
     let friendCmd = parseFriendCommand(decision.content);
+    const collabTyped = friendCmd?.kind === 'collab';
     // Guests: `!協作` only while the friend's Muse is set up; `!私密` means nothing (they are never handed over).
     if (decision.trustScope !== 'owner' && (friendCmd?.kind !== 'collab' || !c.relay.fallback.enabled)) friendCmd = null;
     if (friendCmd) {
@@ -1092,13 +1173,13 @@ export class Daemon {
       decision.content = friendCmd.text;
     }
 
-    const { images, notices } = selectImages(msg.attachments);
-    if (!decision.content && images.length === 0) {
+    const { images, files, notices } = this.pickAttachments(msg, decision.trustScope);
+    if (!decision.content && images.length + files.length === 0) {
       const reason = notices.join('；') || '沒有可以查看的圖片';
       this.enqueue(async () => void (await this.replies.reply(msg.id, `⚠️ ${reason}。`)));
       return;
     }
-    let content = decision.content || IMAGE_ONLY_PROMPT;
+    let content = decision.content || (files.length ? FILE_ONLY_PROMPT : IMAGE_ONLY_PROMPT);
     if (notices.length) content += `\n\n（MuseCord 註記：${notices.join('；')}。請在回覆中告訴對方。）`;
 
     const privacyContext = drawPrivacyContext(
@@ -1119,14 +1200,22 @@ export class Daemon {
       conversationKey: conversationKey(decision.trustScope, msg.author.id, msg.channel_id),
       content,
       ...(images.length ? { attachments: images } : {}),
+      ...(files.length ? { fileAttachments: files } : {}),
       timestamp: msg.timestamp ?? new Date().toISOString(),
       persona: this.personaForAi(),
       visibility,
       privacyContext,
       memoryPolicy,
       ...this.friendTermsFor(friendCmd?.kind ?? null, decision, msg),
-      ...(this.filesOffered(decision.trustScope, friendCmd?.kind ?? null) ? { fileDelivery: { ...FILE_TERMS } } : {}),
+      // Guests who type `!協作` while it is switched off are only chatting.
+      ...(collabTyped && (!friendCmd || !this.relay.collabFilesSupported) ? {} : this.fileTermsFor(decision.trustScope, msg.author.id)),
     };
+    if (decision.trustScope !== 'owner' && input.fileDelivery && !('denied' in input.fileDelivery)) {
+      // The Owner is shown this when asked to confirm; deleted as soon as the request is settled.
+      const { name, request } = requestSummary(decision.authorDisplayName, decision.content);
+      this.o.store.saveFileRequest(msg.id, name, request);
+    }
+    this.offerStorage(input, friendCmd?.kind === 'collab');
     this.progress.start({
       sourceId: msg.id,
       channelId: msg.channel_id,
@@ -1139,15 +1228,68 @@ export class Daemon {
       // Muse picks it up from the Worker; show a typing hint so the sender knows it arrived.
       void this.rest.triggerTyping(input.channelId);
       this.relay.enqueue(input);
+      if (decision.trustScope === 'owner' && this.storageOn()) this.attachmentPrints.add([...images, ...files]);
       return;
     }
     this.enqueue(() => this.handleInbound(input));
   }
 
-  /** Only the Owner gets files, and never from `!協作`, whose answer holds someone else's words. */
-  private filesOffered(trustScope: string, cmd: FriendCommand['kind'] | null): boolean {
+  /** Images for everyone let in; other files only from the Owner, through a Worker known to pass them on. */
+  private pickAttachments(msg: DiscordMessage, trustScope: string) {
     const c = this.cfg;
-    return c.muse.kind === 'relay' && c.relay.files.enabled && this.relay.filesSupported && trustScope === 'owner' && cmd !== 'collab';
+    if (c.muse.kind !== 'relay' || !c.relay.files.receive || trustScope !== 'owner') return selectImages(msg.attachments);
+    const supported = this.relay.receiveSupported;
+    if (supported) return selectAttachments(msg.attachments);
+    return supported === false ? selectAttachments(msg.attachments, OLD_WORKER_NOTICE) : selectImages(msg.attachments);
+  }
+
+  /** Files for this message. For `!協作` the Worker narrows them once the friend's words are in it. */
+  private fileTermsFor(trustScope: string, authorId: string): Pick<MuseInboundMessage, 'fileDelivery'> {
+    const c = this.cfg;
+    const f = c.relay.files;
+    if (c.muse.kind !== 'relay' || !f.enabled || !this.relay.filesSupported) return {};
+    if (trustScope === 'owner') return { fileDelivery: { ...FILE_TERMS } };
+    if (!f.allow_guests || !this.relay.guestFilesSupported) return {};
+    const since = new Date(Date.now() - 86_400_000).toISOString();
+    const { store } = this.o;
+    if (store.countGuestDeliveries(since, authorId) >= f.guest_daily_limit || store.countGuestDeliveries(since) >= GUEST_TOTAL_DAILY) {
+      return { fileDelivery: { denied: 'daily_limit' } };
+    }
+    return { fileDelivery: { ...GUEST_FILE_TERMS } };
+  }
+
+  /** Tell Muse which folder this person's files belong in, and remember that it was told. */
+  private offerStorage(input: MuseInboundMessage, collab: boolean): void {
+    if (!this.storageOn() || !this.relay.storageSupported) return;
+    const owner = input.trustScope === 'owner';
+    if (!owner && (!this.cfg.relay.files.guest_storage || !input.fileDelivery || 'denied' in input.fileDelivery)) return;
+    const { store } = this.o;
+    const folder = owner ? OWNER_FOLDER : store.memberArea(input.authorId, () => areaFolder(input.authorId, input.authorDisplayName));
+    // With the friend's words in it, a request may only add to the folder.
+    input.storage = { folder, mode: collab ? 'save_only' : owner ? 'full' : 'own' };
+    store.setStorageMode(input.messageId, input.storage.mode);
+  }
+
+  /** IPC files.clear_fingerprints: earlier files are no longer recognised, for good or ill. */
+  clearFingerprints() {
+    this.attachmentPrints.cancel();
+    return { ok: true as const, deleted: this.o.store.clearFingerprints() };
+  }
+
+  /** Asked again at every step of a delivery: switches and lists may change while it waits. */
+  private mayReceive(inbound: InboundRecord, privateText: boolean): boolean {
+    const c = this.cfg;
+    if (inbound.trust_scope === 'owner') {
+      // A list of stored files is a text: it needs storage, not the switch for sending files.
+      return c.trusted_sender_ids.includes(inbound.author_id) && (privateText ? this.storageOn() : c.relay.files.enabled);
+    }
+    if (!c.relay.files.enabled) return false;
+    const { friends, public_channels: pub } = c.access;
+    return (
+      c.relay.files.allow_guests &&
+      !!inbound.guild_id && c.allowed_guild_ids.includes(inbound.guild_id) &&
+      ((friends.enabled && friends.user_ids.includes(inbound.author_id)) || (pub.enabled && pub.channel_ids.includes(inbound.channel_id)))
+    );
   }
 
   /** Why `!協作` / `!私密` cannot run as typed, or null when it can. */

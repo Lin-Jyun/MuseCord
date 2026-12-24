@@ -100,7 +100,7 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
         <span className={`badge ${badge.className}`}>{badge.label}</span>
       </h2>
       <p className="field-hint">
-        你的 Muse 太久沒回覆時（例如額度用完），把你的訊息交給朋友的 Muse 回答，並標明是誰代答。只轉交你本人的文字訊息，不含人設、記憶與前文；附圖的訊息和其他人的一般訊息不會轉交。
+        你的 Muse 太久沒回覆時（例如額度用完），把你的訊息交給朋友的 Muse 回答，並標明是誰代答。只轉交你本人的文字訊息，不含人設、記憶與前文；附圖或附檔案的訊息，以及其他人的一般訊息都不會轉交。
       </p>
       {!relayMode && (
         <div className="callout callout-info">
@@ -217,6 +217,9 @@ export function FriendFallbackCard({ config, status, onConfigUpdated, onToast }:
       <span className="field-hint">
         Discord 指令：<span className="mono">!協作 問題</span> 會先請教朋友的 Muse，再由你的 Muse 整合答案；
         <span className="mono">!私密 問題</span>（只有你能用）不會轉給朋友的 Muse，但頻道裡的人仍看得到。
+      </span>
+      <span className="field-hint">
+        用 <span className="mono">!協作</span> 也能要檔案：朋友的 Muse 只提供文字內容，檔案由你的 Muse 製作。要先在「檔案」開啟「讓 Muse 傳送檔案」；其他人要這樣用，那裡的「也讓其他人使用」和這裡的「其他人也能用 <span className="mono">!協作</span>」都要開啟。
       </span>
       <span className="field-hint">
         設定步驟與給朋友的提示詞見 <span className="mono">docs/friend-muse-setup.md</span>。

@@ -27,12 +27,22 @@ export interface RelayConfig {
   poll_interval_ms: number;
   /** 朋友的 Muse 代答；舊後端可能尚未回傳。 */
   fallback?: FallbackConfig;
-  /** 傳送檔案；舊後端可能尚未回傳，視為關閉。 */
+  /** 傳送與接收檔案；舊後端可能尚未回傳，視為關閉。 */
   files?: FilesConfig;
 }
 
 export interface FilesConfig {
   enabled: boolean;
+  /** 以下各項舊後端可能尚未回傳。 */
+  allow_guests?: boolean;
+  guest_approval?: boolean;
+  guest_daily_limit?: number;
+  /** 把 Owner 傳的圖片以外附件交給 Muse；與傳送互不影響。 */
+  receive?: boolean;
+  /** 讓 Muse 在它的雲端電腦保存檔案。 */
+  storage?: boolean;
+  /** 其他人各自的區塊；需要 storage 和 allow_guests。 */
+  guest_storage?: boolean;
 }
 
 export interface FallbackConfig {
@@ -192,6 +202,8 @@ export type ActiveTaskStage =
   | "handover"
   | "consulting"
   | "making_file"
+  | "scanning_file"
+  | "awaiting_approval"
   | "sending_file"
   | "sending";
 
@@ -256,8 +268,8 @@ export interface StatusSnapshot {
     pending_inbox: number;
     /** 朋友的 Muse 代答狀態；null 表示還不知道，舊後端可能尚未回傳。 */
     friend?: { supported: boolean | null; collab?: boolean | null; token_set: boolean | null; last_seen_at: string | null };
-    /** Worker 是否支援傳送檔案；null 表示還不知道，舊後端可能尚未回傳。 */
-    files?: { supported: boolean | null };
+    /** Worker 是否支援傳送檔案、傳給其他人，接收檔案、儲存空間，以及用 !協作 做檔案；null 表示還不知道，舊後端可能尚未回傳。 */
+    files?: { supported: boolean | null; guests?: boolean | null; receive?: boolean | null; storage?: boolean | null; collab?: boolean | null };
   };
   /** v0.3.0：Bot 已加入的伺服器清單；舊後端可能尚未回傳。 */
   joined_guilds?: JoinedGuild[];
@@ -297,6 +309,8 @@ export interface AuditRecord {
 
 export type FileDeliveryStatus =
   | "queued"
+  | "awaiting_approval"
+  | "approved"
   | "sending"
   | "sent"
   | "failed"
@@ -307,6 +321,10 @@ export type FileDeliveryStatus =
 /** 檔案傳送紀錄；不含檔名與內容。 */
 export interface FileDeliveryRecord {
   source_message_id: string;
+  /** 提問的人不是 Owner。 */
+  guest: boolean;
+  /** `text` 是私訊文字（例如檔案清單），沒有檔案；舊後端沒有這個欄位，視為檔案。 */
+  kind?: "files" | "text";
   status: FileDeliveryStatus;
   file_count: number;
   total_bytes: number;

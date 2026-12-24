@@ -13,7 +13,7 @@ interface StageMeta {
   percent: number;
 }
 
-function stageMeta(stage: string | undefined): StageMeta {
+function stageMeta(stage: string | undefined, scope: string | undefined): StageMeta {
   switch (stage) {
     case "queued":
       return { label: "已排隊", detail: "已收到訊息，正在排隊送往 AI／中繼", percent: 12 };
@@ -33,8 +33,12 @@ function stageMeta(stage: string | undefined): StageMeta {
       return { label: "朋友的 Muse 代答中", detail: "你的 Muse 還沒回覆，已交給朋友的 Muse", percent: 60 };
     case "making_file":
       return { label: "製作檔案中", detail: "Muse 正在製作檔案，可能需要幾分鐘", percent: 70 };
+    case "scanning_file":
+      return { label: "檢查檔案中", detail: "檔案做好了，正在檢查有沒有私人資訊", percent: 84 };
+    case "awaiting_approval":
+      return { label: "等你確認", detail: "請到 Discord 的 MuseCord 私訊按「送出」或「不要送」", percent: 90 };
     case "sending_file":
-      return { label: "私訊檔案中", detail: "正在把檔案私訊給你", percent: 94 };
+      return { label: "私訊檔案中", detail: `正在把檔案私訊給${scope === "owner" ? "你" : "對方"}`, percent: 94 };
     case "sending":
       return { label: "送出回覆中", detail: "正在送出正式回覆", percent: 94 };
     default:
@@ -104,7 +108,7 @@ export function ActiveTasksPanel({
 
       <ul className="task-list">
         {tasks.map((task) => {
-          const meta = stageMeta(task.stage);
+          const meta = stageMeta(task.stage, task.trust_scope);
           const scope = trustScopeMeta(task.trust_scope);
           const visibility =
             task.visibility ?? (task.guild_name ? "guild_channel" : "dm");
@@ -114,8 +118,8 @@ export function ActiveTasksPanel({
           const personaEmoji = task.persona_emoji?.trim() || "🤖";
           const startMs = Date.parse(task.started_at);
           const elapsedMs = Number.isFinite(startMs) ? Math.max(0, now - startMs) : null;
-          // 製作檔案本來就比較久，不算處理較久。
-          const fileStage = task.stage === "making_file" || task.stage === "sending_file";
+          // 製作檔案、等你確認本來就比較久，不算處理較久。
+          const fileStage = ["making_file", "scanning_file", "awaiting_approval", "sending_file"].includes(task.stage);
           const slow =
             !fileStage && elapsedMs !== null && elapsedMs >= slowThresholdSeconds * 1000;
 

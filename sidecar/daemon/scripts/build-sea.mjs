@@ -15,10 +15,15 @@ const tauriBin = path.resolve(root, '../../src-tauri/binaries', `musecord-daemon
 
 if (!fs.existsSync(bundle)) throw new Error('dist/daemon.cjs missing — run `npm run build` first');
 
+// Character maps the file scanner needs for Chinese PDFs (see src/scan-pdf.ts), with their licenses.
+const pdfjs = path.join(root, 'node_modules', 'pdfjs-dist');
+const assets = { 'pdfjs-dist/LICENSE': path.join(pdfjs, 'LICENSE') };
+for (const file of fs.readdirSync(path.join(pdfjs, 'cmaps'))) assets[`cmaps/${file}`] = path.join(pdfjs, 'cmaps', file);
+
 const seaConfig = path.join(dist, 'sea-config.json');
 fs.writeFileSync(
   seaConfig,
-  JSON.stringify({ main: bundle, output: blob, disableExperimentalSEAWarning: true, useCodeCache: false, useSnapshot: false }, null, 2),
+  JSON.stringify({ main: bundle, output: blob, disableExperimentalSEAWarning: true, useCodeCache: false, useSnapshot: false, assets }, null, 2),
 );
 execFileSync(process.execPath, ['--experimental-sea-config', seaConfig], { stdio: 'inherit' });
 

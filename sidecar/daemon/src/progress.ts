@@ -6,7 +6,7 @@ import type { TrustScope } from './filter.ts';
 import type { Logger } from './logger.ts';
 import { sanitizeProgressLabel, type PrivacyScanOptions } from './privacy.ts';
 
-export type TaskStage = 'queued' | 'relayed' | 'claimed' | 'thinking' | 'searching' | 'drafting' | 'handover' | 'consulting' | 'making_file' | 'sending_file' | 'sending';
+export type TaskStage = 'queued' | 'relayed' | 'claimed' | 'thinking' | 'searching' | 'drafting' | 'handover' | 'consulting' | 'making_file' | 'scanning_file' | 'awaiting_approval' | 'sending_file' | 'sending';
 
 export interface ActiveTask {
   source_message_id: string;
@@ -29,6 +29,8 @@ interface InternalTask extends ActiveTask {
   placeholderReady: Promise<void>;
   resolveReady: () => void;
   finalizing: boolean;
+  /** Waiting for the Owner may take hours: that text is written once. */
+  waitShown: boolean;
   editing: boolean;
   pendingEdit: boolean;
   editPromise: Promise<void> | null;
@@ -45,6 +47,8 @@ export interface ProgressDeps {
   scheduleStatus: () => void;
   now?: () => number;
 }
+
+const AWAITING_APPROVAL_TEXT = '📬 檔案做好了，等 Bot 的主人確認後私訊給你。';
 
 const newNonce = () => randomBytes(12).toString('base64url');
 
@@ -130,6 +134,7 @@ export class ProgressManager {
       placeholderReady,
       resolveReady,
       finalizing: false,
+      waitShown: false,
       editing: false,
       pendingEdit: false,
       editPromise: null,
@@ -188,7 +193,7 @@ export class ProgressManager {
     const who = this.personaTag(task);
     const friend = c.relay.fallback.friend_name;
     // These stages say what everyone is waiting for; the generic "slow" text would hide that.
-    const plain = ['queued', 'relayed', 'handover', 'consulting', 'making_file', 'sending_file'].includes(task.stage);
+    const plain = ['queued', 'relayed', 'handover', 'consulting', 'making_file', 'scanning_file', 'awaiting_approval', 'sending_file'].includes(task.stage);
     const slow = seconds >= c.progress.slow_threshold_seconds && !plain;
     let text: string;
     if (slow) {
@@ -222,6 +227,12 @@ export class ProgressManager {
         case 'making_file':
           text = `📄 Muse（${who}）正在製作檔案…（${seconds} 秒）`;
           break;
+        case 'scanning_file':
+          text = `🔎 檔案做好了，正在檢查…（${seconds} 秒）`;
+          break;
+        case 'awaiting_approval':
+          text = AWAITING_APPROVAL_TEXT;
+          break;
         case 'sending_file':
           text = `📤 正在私訊檔案…（${seconds} 秒）`;
           break;
@@ -237,6 +248,8 @@ export class ProgressManager {
   private async refreshMessage(sourceId: string): Promise<void> {
     const task = this.tasks.get(sourceId);
     if (!task || task.finalizing || !task.placeholderId) return;
+    const waiting = task.stage === 'awaiting_approval';
+    if (waiting && task.waitShown) return;
     if (task.editing) {
       task.pendingEdit = true;
       return;
@@ -257,7 +270,7 @@ export class ProgressManager {
             status: outcome.status,
             code: outcome.code,
           });
-        }
+        } else if (waiting) task.waitShown = true;
       } catch (err) {
         this.o.logger.debug('更新進度訊息異常（略過）', { source_message_id: sourceId, reason: (err as Error).name });
       } finally {
@@ -287,6 +300,14 @@ export class ProgressManager {
     task.updated_at = new Date(this.now()).toISOString();
     this.o.scheduleStatus();
     if (stage !== 'sending') void this.refreshMessage(sourceId);
+  }
+
+  /** Say that the Owner has to confirm. After a restart there is no task any more, only the message it left. */
+  async awaitApproval(sourceId: string): Promise<void> {
+    if (this.tasks.has(sourceId)) return this.setStage(sourceId, 'awaiting_approval');
+    const channelId = this.o.store.getInbound(sourceId)?.channel_id;
+    const placeholderId = this.o.store.getPlaceholder(sourceId);
+    if (channelId && placeholderId) await this.o.rest.editMessage(channelId, placeholderId, { content: AWAITING_APPROVAL_TEXT, mentionRepliedUser: false });
   }
 
   async waitReady(sourceId: string): Promise<void> {

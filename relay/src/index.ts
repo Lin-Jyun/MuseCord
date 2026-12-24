@@ -1,5 +1,6 @@
 // Cloudflare Worker entry: wires the HTTP router to one SQLite-backed Durable Object.
 import { DurableObject } from 'cloudflare:workers';
+import type { ExactLength } from './attachment.ts';
 import { openStored, storeUpload, type Hasher, type StoredFile } from './files.ts';
 import { Hub, HubError, type SqlLike } from './hub.ts';
 import { handle, type RouterEnv } from './router.ts';
@@ -26,6 +27,9 @@ function streamHasher(): Hasher {
   };
 }
 
+/** Gives the response a Content-Length, which the runtime would otherwise drop. */
+const fixedLength: ExactLength = (size) => new FixedLengthStream(size);
+
 export class RelayHub extends DurableObject<Env> {
   private hub: Hub;
   constructor(ctx: DurableObjectState, env: Env) {
@@ -49,6 +53,7 @@ export class RelayHub extends DurableObject<Env> {
         case 'muse.adminClaim': return this.hub.museAdminClaim(body);
         case 'muse.adminResult': return this.hub.museAdminResult(body);
         case 'muse.image': return this.hub.museImage(body);
+        case 'muse.attachment': return this.hub.museAttachment(body);
         case 'muse.ack': return this.hub.museAck(body);
         case 'friend.claim': return this.hub.friendClaim(body);
         case 'friend.reply': return this.hub.friendReply(body);
@@ -85,9 +90,8 @@ export default {
       put: (messageId, name, body) => stub.putFile(messageId, name, body),
       async get(fileId) {
         const { name, size, body } = await stub.getFile(fileId);
-        // Without a known length the runtime would drop Content-Length.
-        return { name, size, body: body.pipeThrough(new FixedLengthStream(size)) };
+        return { name, size, body: body.pipeThrough(fixedLength(size)) };
       },
-    });
+    }, fixedLength);
   },
 };

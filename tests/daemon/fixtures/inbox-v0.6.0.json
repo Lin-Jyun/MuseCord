@@ -1,0 +1,944 @@
+{
+ "config": {
+  "access": {
+   "friends": {
+    "enabled": true,
+    "user_ids": [
+     "300000000000000013"
+    ]
+   },
+   "public_channels": {
+    "enabled": true,
+    "channel_ids": [
+     "600000000000000006"
+    ]
+   },
+   "user_cooldown_seconds": 0,
+   "channel_cooldown_seconds": 0
+  },
+  "relay": {
+   "url": "https://musecord-relay.example.test",
+   "poll_interval_ms": 1000,
+   "fallback": {
+    "enabled": true,
+    "friend_name": "小華",
+    "allow_dm": true,
+    "collab_guests": true,
+    "wait_seconds": 180,
+    "daily_limit": 20
+   },
+   "files": {
+    "enabled": false
+   }
+  }
+ },
+ "messages": [
+  {
+   "id": "779000000000000001",
+   "channel_id": "620000000000000006",
+   "type": 0,
+   "content": "做一份 PDF",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000002",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> 做一份 PDF",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000003",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> 做一份 PDF",
+   "author": {
+    "id": "300000000000000013",
+    "username": "u",
+    "global_name": "小明"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000004",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> 做一份 PDF",
+   "author": {
+    "id": "300000000000000003",
+    "username": "u",
+    "global_name": "小明"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000005",
+   "channel_id": "620000000000000006",
+   "type": 0,
+   "content": "看看",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "content_type": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ]
+  },
+  {
+   "id": "779000000000000006",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> ",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "content_type": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ]
+  },
+  {
+   "id": "779000000000000007",
+   "channel_id": "620000000000000006",
+   "type": 0,
+   "content": "看看",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "attachments": [
+    {
+     "id": "920000000000000001",
+     "filename": "保單.pdf",
+     "content_type": "application/pdf",
+     "size": 5000,
+     "url": "https://cdn.discordapp.com/attachments/1/2/b.pdf?ex=aa&is=bb&hm=cc"
+    }
+   ]
+  },
+  {
+   "id": "779000000000000008",
+   "channel_id": "620000000000000006",
+   "type": 0,
+   "content": "",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "attachments": [
+    {
+     "id": "920000000000000001",
+     "filename": "保單.pdf",
+     "content_type": "application/pdf",
+     "size": 5000,
+     "url": "https://cdn.discordapp.com/attachments/1/2/b.pdf?ex=aa&is=bb&hm=cc"
+    },
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "content_type": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ]
+  },
+  {
+   "id": "779000000000000009",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> 看看",
+   "author": {
+    "id": "300000000000000013",
+    "username": "u",
+    "global_name": "小明"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "content_type": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ]
+  },
+  {
+   "id": "779000000000000010",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> 看看",
+   "author": {
+    "id": "300000000000000003",
+    "username": "u",
+    "global_name": "小明"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "attachments": [
+    {
+     "id": "920000000000000001",
+     "filename": "保單.pdf",
+     "content_type": "application/pdf",
+     "size": 5000,
+     "url": "https://cdn.discordapp.com/attachments/1/2/b.pdf?ex=aa&is=bb&hm=cc"
+    },
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "content_type": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ]
+  },
+  {
+   "id": "779000000000000011",
+   "channel_id": "620000000000000006",
+   "type": 0,
+   "content": "!協作 做一份 PDF",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000012",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> !協作 做一份 PDF",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000013",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> !協作 做一份 PDF",
+   "author": {
+    "id": "300000000000000013",
+    "username": "u",
+    "global_name": "小明"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000014",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> !協作 做一份 PDF",
+   "author": {
+    "id": "300000000000000003",
+    "username": "u",
+    "global_name": "小明"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000015",
+   "channel_id": "620000000000000006",
+   "type": 0,
+   "content": "!私密 做一份 PDF",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000016",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> !私密 做一份 PDF",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  },
+  {
+   "id": "779000000000000017",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> !私密",
+   "author": {
+    "id": "200000000000000002",
+    "username": "u",
+    "global_name": "主人"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "content_type": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ]
+  },
+  {
+   "id": "779000000000000018",
+   "channel_id": "600000000000000006",
+   "guild_id": "400000000000000004",
+   "type": 0,
+   "content": "<@100000000000000001> !私密 做一份 PDF",
+   "author": {
+    "id": "300000000000000013",
+    "username": "u",
+    "global_name": "小明"
+   },
+   "mentions": [
+    {
+     "id": "100000000000000001"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z"
+  }
+ ],
+ "sent": [
+  {
+   "messageId": "779000000000000001",
+   "channelId": "620000000000000006",
+   "guildId": null,
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": true,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "dm",
+   "privacyContext": {
+    "redactPersonalInfo": false,
+    "reason": "dm"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": true,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   },
+   "fallback": {
+    "wait_seconds": 180,
+    "daily_limit": 20
+   }
+  },
+  {
+   "messageId": "779000000000000002",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": false,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "shared_guild"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   },
+   "fallback": {
+    "wait_seconds": 180,
+    "daily_limit": 20
+   }
+  },
+  {
+   "messageId": "779000000000000003",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "300000000000000013",
+   "authorDisplayName": "小明",
+   "isDM": false,
+   "trustScope": "friend",
+   "conversationKey": "friend:300000000000000013",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "non_owner"
+   },
+   "memoryPolicy": {
+    "allowRead": false,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000004",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "300000000000000003",
+   "authorDisplayName": "小明",
+   "isDM": false,
+   "trustScope": "public",
+   "conversationKey": "public:600000000000000006:300000000000000003",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "non_owner"
+   },
+   "memoryPolicy": {
+    "allowRead": false,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000005",
+   "channelId": "620000000000000006",
+   "guildId": null,
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": true,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "看看",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "contentType": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "dm",
+   "privacyContext": {
+    "redactPersonalInfo": false,
+    "reason": "dm"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": true,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000006",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": false,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "（對方只傳了圖片，沒有附文字）請看圖並回應。",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "contentType": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "shared_guild"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000007",
+   "channelId": "620000000000000006",
+   "guildId": null,
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": true,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "看看\n\n（MuseCord 註記：目前只看得懂 PNG、JPG、WebP、GIF 圖片，其他檔案已略過。請在回覆中告訴對方。）",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "dm",
+   "privacyContext": {
+    "redactPersonalInfo": false,
+    "reason": "dm"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": true,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000008",
+   "channelId": "620000000000000006",
+   "guildId": null,
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": true,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "（對方只傳了圖片，沒有附文字）請看圖並回應。\n\n（MuseCord 註記：目前只看得懂 PNG、JPG、WebP、GIF 圖片，其他檔案已略過。請在回覆中告訴對方。）",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "contentType": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "dm",
+   "privacyContext": {
+    "redactPersonalInfo": false,
+    "reason": "dm"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": true,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000009",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "300000000000000013",
+   "authorDisplayName": "小明",
+   "isDM": false,
+   "trustScope": "friend",
+   "conversationKey": "friend:300000000000000013",
+   "content": "看看",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "contentType": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "non_owner"
+   },
+   "memoryPolicy": {
+    "allowRead": false,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000010",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "300000000000000003",
+   "authorDisplayName": "小明",
+   "isDM": false,
+   "trustScope": "public",
+   "conversationKey": "public:600000000000000006:300000000000000003",
+   "content": "看看\n\n（MuseCord 註記：目前只看得懂 PNG、JPG、WebP、GIF 圖片，其他檔案已略過。請在回覆中告訴對方。）",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "contentType": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "non_owner"
+   },
+   "memoryPolicy": {
+    "allowRead": false,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000011",
+   "channelId": "620000000000000006",
+   "guildId": null,
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": true,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "dm",
+   "privacyContext": {
+    "redactPersonalInfo": false,
+    "reason": "dm"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": true,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   },
+   "collab": {
+    "wait_seconds": 180,
+    "daily_limit": 20
+   }
+  },
+  {
+   "messageId": "779000000000000012",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": false,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "shared_guild"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   },
+   "collab": {
+    "wait_seconds": 180,
+    "daily_limit": 20
+   }
+  },
+  {
+   "messageId": "779000000000000013",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "300000000000000013",
+   "authorDisplayName": "小明",
+   "isDM": false,
+   "trustScope": "friend",
+   "conversationKey": "friend:300000000000000013",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "non_owner"
+   },
+   "memoryPolicy": {
+    "allowRead": false,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   },
+   "collab": {
+    "wait_seconds": 180,
+    "daily_limit": 10
+   }
+  },
+  {
+   "messageId": "779000000000000014",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "300000000000000003",
+   "authorDisplayName": "小明",
+   "isDM": false,
+   "trustScope": "public",
+   "conversationKey": "public:600000000000000006:300000000000000003",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "non_owner"
+   },
+   "memoryPolicy": {
+    "allowRead": false,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   },
+   "collab": {
+    "wait_seconds": 180,
+    "daily_limit": 10
+   }
+  },
+  {
+   "messageId": "779000000000000015",
+   "channelId": "620000000000000006",
+   "guildId": null,
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": true,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "dm",
+   "privacyContext": {
+    "redactPersonalInfo": false,
+    "reason": "dm"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": true,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000016",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": false,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "shared_guild"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000017",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "200000000000000002",
+   "authorDisplayName": "主人",
+   "isDM": false,
+   "trustScope": "owner",
+   "conversationKey": "owner",
+   "content": "（對方只傳了圖片，沒有附文字）請看圖並回應。",
+   "attachments": [
+    {
+     "id": "910000000000000001",
+     "filename": "a.png",
+     "contentType": "image/png",
+     "size": 1000,
+     "width": 8,
+     "height": 6,
+     "url": "https://cdn.discordapp.com/attachments/1/2/a.png?ex=aa&is=bb&hm=cc"
+    }
+   ],
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "shared_guild"
+   },
+   "memoryPolicy": {
+    "allowRead": true,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  },
+  {
+   "messageId": "779000000000000018",
+   "channelId": "600000000000000006",
+   "guildId": "400000000000000004",
+   "authorId": "300000000000000013",
+   "authorDisplayName": "小明",
+   "isDM": false,
+   "trustScope": "friend",
+   "conversationKey": "friend:300000000000000013",
+   "content": "!私密 做一份 PDF",
+   "timestamp": "2026-12-24T00:00:00.000Z",
+   "persona": null,
+   "visibility": "guild_channel",
+   "privacyContext": {
+    "redactPersonalInfo": true,
+    "reason": "non_owner"
+   },
+   "memoryPolicy": {
+    "allowRead": false,
+    "allowWrite": false,
+    "writeMode": "owner_dm_only",
+    "injectEntries": []
+   }
+  }
+ ]
+}

@@ -35,6 +35,7 @@ const ALLOWED_DAEMON_METHODS: &[&str] = &[
     "memory.update",
     "memory.delete",
     "memory.cloud_action",
+    "files.clear_fingerprints",
     "music.state",
     "music.play",
     "music.pause",
@@ -404,4 +405,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running MuseCord application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ALLOWED_DAEMON_METHODS;
+
+    #[test]
+    fn ui_may_clear_fingerprints_but_not_reach_internal_methods() {
+        assert!(ALLOWED_DAEMON_METHODS.contains(&"files.clear_fingerprints"));
+        for internal in ["bootstrap", "secrets.update", "shutdown"] {
+            assert!(!ALLOWED_DAEMON_METHODS.contains(&internal), "{internal}");
+        }
+    }
 }

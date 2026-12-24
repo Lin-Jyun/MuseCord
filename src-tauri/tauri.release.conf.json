@@ -2,7 +2,9 @@
   "bundle": {
     "createUpdaterArtifacts": true,
     "resources": {
-      "resources/music-engine/": "music-engine/"
+      "resources/music-engine/": "music-engine/",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "../LICENSE": "LICENSE.txt"
     }
   }
 }

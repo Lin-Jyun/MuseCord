@@ -67,11 +67,13 @@ export class DiscordRest {
 
   /**
    * POST a message. Never retries on ambiguity: timeouts, connection drops, truncated bodies and 5xx
-   * all yield `unknown`. Only 429 (which guarantees the message was not created) is waited out.
+   * all yield `unknown`. Only 429 (which guarantees the message was not created) is waited out;
+   * `stillWanted` is asked again after every such wait, false ends in `failed` / `cancelled`.
    */
   async createMessage(
     channelId: string,
     msg: { content: string; nonce: string; replyToMessageId?: string; mentionRepliedUser?: boolean },
+    stillWanted?: () => boolean,
   ): Promise<SendOutcome> {
     const body = JSON.stringify({
       content: msg.content,
@@ -80,16 +82,17 @@ export class DiscordRest {
       allowed_mentions: { parse: [], replied_user: msg.mentionRepliedUser ?? true },
       ...(msg.replyToMessageId ? { message_reference: { message_id: msg.replyToMessageId, fail_if_not_exists: false } } : {}),
     });
-    return this.post(`/channels/${channelId}/messages`, body);
+    return this.post(`/channels/${channelId}/messages`, body, stillWanted);
   }
 
   /**
    * POST one message with files, under the same no-retry rule: all of them arrive, or none.
    * `stillWanted` is asked again after every 429 wait; false ends in `failed` / `cancelled`.
+   * `extra` adds embeds and buttons.
    */
   async createFileMessage(
     channelId: string,
-    msg: { content: string; nonce: string; replyToMessageId?: string; files: Array<{ name: string; data: Uint8Array }> },
+    msg: { content: string; nonce: string; replyToMessageId?: string; files: Array<{ name: string; data: Uint8Array }>; extra?: { embeds: unknown[]; components: unknown[] } },
     stillWanted?: () => boolean,
   ): Promise<SendOutcome> {
     const form = new FormData();
@@ -99,6 +102,7 @@ export class DiscordRest {
       enforce_nonce: true,
       allowed_mentions: { parse: [], ...(msg.replyToMessageId ? { replied_user: true } : {}) },
       ...(msg.replyToMessageId ? { message_reference: { message_id: msg.replyToMessageId, fail_if_not_exists: false } } : {}),
+      ...msg.extra,
       attachments: msg.files.map((f, id) => ({ id, filename: f.name })),
     }));
     msg.files.forEach((f, n) => form.set(`files[${n}]`, new Blob([f.data as BlobPart]), f.name));
@@ -109,6 +113,26 @@ export class DiscordRest {
   async openDm(userId: string): Promise<OpenDmOutcome> {
     const r = await this.post('/users/@me/channels', JSON.stringify({ recipient_id: userId }));
     return r.kind === 'sent' ? { kind: 'ok', channelId: r.id } : r;
+  }
+
+  /**
+   * Tell Discord a button press arrived (type 6: nothing to show yet). It allows 3 seconds, so there is one try.
+   * The token in the address is a credential: neither it nor an error text that may quote it is ever logged.
+   */
+  async acknowledgePress(interactionId: string, token: string): Promise<void> {
+    try {
+      const res = await this.o.fetchImpl(`${this.o.baseUrl}/interactions/${interactionId}/${token}/callback`, {
+        method: 'POST',
+        headers: { 'User-Agent': USER_AGENT, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 6 }),
+        signal: AbortSignal.timeout(this.o.timeoutMs),
+        redirect: 'error',
+      });
+      await res.body?.cancel();
+      if (!res.ok) this.o.logger.warn('回應按鈕失敗', { status: res.status });
+    } catch (err) {
+      this.o.logger.warn('回應按鈕失敗', { reason: (err as Error).name });
+    }
   }
 
   /** POST that creates something with an `id`. FormData gets its content type (boundary) from fetch. */
@@ -167,11 +191,12 @@ export class DiscordRest {
   async editMessage(
     channelId: string,
     messageId: string,
-    msg: { content: string; mentionRepliedUser?: boolean },
+    msg: { content: string; mentionRepliedUser?: boolean; components?: unknown[] },
   ): Promise<SendOutcome> {
     const body = JSON.stringify({
       content: msg.content,
       allowed_mentions: { parse: [], replied_user: msg.mentionRepliedUser ?? false },
+      ...(msg.components ? { components: msg.components } : {}),
     });
     for (let attempt = 0; ; attempt++) {
       let res: Response;

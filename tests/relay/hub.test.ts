@@ -311,7 +311,7 @@ test('hub v0.3.0: health advertises protocol_version 3 and features for daemon c
   const { hub } = setup();
   const h = hub.health();
   assert.equal(h.protocol_version, 3);
-  assert.deepEqual(h.features, ['progress', 'memory_admin', 'tool_calls', 'memory_proposals', 'image_proxy', 'friend_fallback', 'friend_collab', 'file_delivery']);
+  assert.deepEqual(h.features, ['progress', 'memory_admin', 'tool_calls', 'memory_proposals', 'image_proxy', 'friend_fallback', 'friend_collab', 'file_delivery', 'file_guests', 'file_receive', 'file_collab', 'storage']);
 });
 
 test('hub v0.3.0: reply memory_proposals validated (≤3, ≤500 chars, scope_hint enum) and round-trip on the reply item', () => {

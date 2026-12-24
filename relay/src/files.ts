@@ -26,6 +26,16 @@ export function cleanFileName(raw: string): string {
   return trimName([...chars.slice(0, LIMITS.fileNameChars - ext.length), ...ext].join(''));
 }
 
+const WINDOWS_PROGRAM = [0x4d, 0x5a]; // "MZ"
+const LINUX_PROGRAM = [0x7f, 0x45, 0x4c, 0x46];
+const HEAD_BYTES = 4;
+
+function refuseProgram(name: string, head: Uint8Array): void {
+  const at = (sig: number[]) => head.length >= sig.length && sig.every((b, i) => head[i] === b);
+  // Text may well begin with these two letters ("MZ世代…"), and is not run by its name.
+  if (at(LINUX_PROGRAM) || (at(WINDOWS_PROGRAM) && !/\.(txt|md|csv)$/i.test(name))) throw new HubError(415, 'programs are not allowed');
+}
+
 /** Stream one upload into the hub. Anything but a complete file is removed again. */
 export async function storeUpload(
   hub: Hub, messageId: string, name: string, body: ReadableStream<Uint8Array> | null, hasher: Hasher,
@@ -33,7 +43,10 @@ export async function storeUpload(
   const reader = body?.getReader();
   let fileId: string | null = null;
   try {
-    fileId = hub.fileBegin(messageId, cleanFileName(name));
+    const cleaned = cleanFileName(name);
+    const begun = hub.fileBegin(messageId, cleaned);
+    fileId = begun.fileId;
+    let headPending = begun.typed;
     const buf = new Uint8Array(LIMITS.fileChunkBytes);
     let used = 0;
     let idx = 0;
@@ -51,9 +64,14 @@ export async function storeUpload(
         buf.set(value.subarray(off, off + n), used);
         used += n;
         off += n;
+        if (headPending && used >= HEAD_BYTES) {
+          refuseProgram(cleaned, buf.subarray(0, HEAD_BYTES));
+          headPending = false;
+        }
         if (used === buf.length) await flush(fileId);
       }
     }
+    if (headPending) refuseProgram(cleaned, buf.subarray(0, used)); // the whole file is shorter than that
     if (used > 0) await flush(fileId);
     return { ok: true, file_id: fileId, size: hub.fileCommit(messageId, fileId, await hasher.hex()) };
   } catch (err) {

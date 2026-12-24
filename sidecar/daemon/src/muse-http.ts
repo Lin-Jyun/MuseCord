@@ -1,10 +1,11 @@
 import { guestGuard } from './access.ts';
-import { imageGuard, type ImageAttachment } from './attachments.ts';
+import { imageGuard, type FileAttachment, type ImageAttachment } from './attachments.ts';
 import { validateEndpoint, type MemoryWritePolicy, type MuseConfig } from './config.ts';
 import type { Logger } from './logger.ts';
 import type { MemoryScope } from './db.ts';
 import { memoryPrompt } from './memory.ts';
 import { privacySystemPrompt, type PrivacyContext } from './privacy.ts';
+import type { StorageTerms } from './storage.ts';
 
 export interface MuseInboundMessage {
   messageId: string;
@@ -19,6 +20,8 @@ export interface MuseInboundMessage {
   content: string;
   /** Images attached to this message (links only). Absent when there are none. */
   attachments?: ImageAttachment[];
+  /** Relay only: the Owner's other attachments. The Worker replaces each link with a path of its own. */
+  fileAttachments?: FileAttachment[];
   timestamp: string;
   /** Active persona (null = Muse as itself). */
   persona: { id: string; name: string; emoji: string; prompt: string } | null;
@@ -34,8 +37,10 @@ export interface MuseInboundMessage {
   fallback?: { wait_seconds: number; daily_limit: number };
   /** Relay only: `!協作` — ask the friend's Muse first, then let the Owner's Muse merge both answers. */
   collab?: { wait_seconds: number; daily_limit: number };
-  /** Relay only: Muse may answer this one with files. `extensions: null` = any type. */
-  fileDelivery?: { max_files: number; max_total_bytes: number; extensions: null; work_minutes: number };
+  /** Relay only: Muse may answer this one with files. `extensions: null` = any type. `denied`: today's files are used up. */
+  fileDelivery?: { max_files: number; max_total_bytes: number; extensions: string[] | null; work_minutes: number } | { denied: 'daily_limit' };
+  /** Relay only: the folder Muse may keep this person's files in. */
+  storage?: StorageTerms;
 }
 
 export type MusicToolName = 'music.play' | 'music.pause' | 'music.resume' | 'music.skip' | 'music.stop' | 'music.volume';

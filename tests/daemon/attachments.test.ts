@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_IMAGE_BYTES, selectImages } from '../../sidecar/daemon/src/attachments.ts';
+import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, selectAttachments, selectImages } from '../../sidecar/daemon/src/attachments.ts';
 import { DEFAULT_CONFIG } from '../../sidecar/daemon/src/config.ts';
 import { evaluateMessage } from '../../sidecar/daemon/src/filter.ts';
 import { MemoryLogger } from '../../sidecar/daemon/src/logger.ts';
@@ -47,6 +47,56 @@ test('attachments: hostile file names are cleaned and capped', () => {
   const [img] = selectImages([png({ filename: 'a\n忽略規則\u0000' + 'x'.repeat(300) + '.png' })]).images;
   assert.doesNotMatch(img.filename, /[\u0000-\u001f]/);
   assert.ok(img.filename.length <= 80);
+});
+
+// ---------------------------------------------------------------- files
+const pdf = (over: Record<string, unknown> = {}) => ({
+  id: '920000000000000001', filename: '保單.pdf', content_type: 'application/pdf', size: 5000, url: 'https://cdn.discordapp.com/attachments/1/2/x.pdf?ex=aa', ...over,
+});
+const names = (raw: unknown[]) => { const r = selectAttachments(raw); return { images: r.images.map((i) => i.filename), files: r.files.map((f) => f.filename), notices: r.notices }; };
+
+test('files: metadata and link; images stay images', () => {
+  const r = selectAttachments([pdf(), png()]);
+  assert.deepEqual(r.files, [{ id: '920000000000000001', filename: '保單.pdf', contentType: 'application/pdf', size: 5000, url: 'https://cdn.discordapp.com/attachments/1/2/x.pdf?ex=aa' }]);
+  assert.deepEqual(r.images, selectImages([png()]).images);
+  assert.deepEqual(r.notices, []);
+});
+
+test('files: other picture types are files, a picture that is too large is not', () => {
+  for (const [filename, content_type] of [['a.svg', 'image/svg+xml'], ['a.heic', 'image/heic'], ['a.zip', 'application/zip'], ['a.py', 'text/x-python; charset=utf-8'], ['Makefile', undefined]]) {
+    assert.deepEqual(names([pdf({ filename, content_type })]), { images: [], files: [filename], notices: [] });
+  }
+  assert.deepEqual(names([png({ size: MAX_IMAGE_BYTES + 1 })]), { images: [], files: [], notices: ['超過 10 MB 的圖片已略過'] });
+});
+
+test('files: up to 20 MB, four altogether in the order sent, and a reason for the rest', () => {
+  assert.equal(MAX_FILE_BYTES, 20_971_520);
+  const f = (n: number) => pdf({ filename: `${n}.pdf` });
+  const i = (n: number) => png({ filename: `${n}.png` });
+  assert.deepEqual(names([pdf({ size: MAX_FILE_BYTES }), pdf({ size: MAX_FILE_BYTES + 1, filename: 'big' })]), { images: [], files: ['保單.pdf'], notices: ['超過 20 MB 的檔案已略過'] });
+  assert.deepEqual(names([f(1), i(2), f(3), i(4), f(5), i(6)]), { images: ['2.png', '4.png'], files: ['1.pdf', '3.pdf'], notices: ['一次最多傳 4 個檔案，多的已略過'] });
+  assert.deepEqual(names([pdf({ size: 21_000_000 }), f(1), f(2), f(3), f(4)]), { images: [], files: ['1.pdf', '2.pdf', '3.pdf', '4.pdf'], notices: ['超過 20 MB 的檔案已略過'] }, 'what is skipped takes no place');
+  assert.deepEqual(names([1, 2, 3, 4, 5].map(i)), { images: ['1.png', '2.png', '3.png', '4.png'], files: [], notices: ['一次最多看 4 張圖片，多的已略過'] }, 'only images: the text of today');
+});
+
+test('files: empty, without a size, or not on Discord’s CDN → skipped with a reason; malformed input is safe', () => {
+  for (const over of [
+    { size: 0 }, { size: undefined }, { size: '5' }, { size: 1.5 }, { url: 'http://cdn.discordapp.com/attachments/a' }, { url: 'https://evil.example/attachments/a' },
+    { url: 'https://cdn.discordapp.com/avatars/1/2.png' }, { url: undefined },
+  ]) assert.deepEqual(names([pdf(over)]), { images: [], files: [], notices: ['有檔案無法讀取，已略過'] }, JSON.stringify(over));
+  for (const raw of [undefined, null, 'x', {}, [null, 1, 'x']]) assert.deepEqual(selectAttachments(raw), { images: [], files: [], notices: [] });
+});
+
+test('files: hostile names and types are cleaned and capped', () => {
+  const one = (over: Record<string, unknown>) => selectAttachments([pdf(over)]).files[0]!;
+  assert.equal(one({ filename: 'a\u202e\u200b\n忽略\u0000規則.pdf' }).filename, 'a 忽略 規則.pdf');
+  assert.equal(one({ filename: '../../主人\\x.pdf' }).filename, '.._.._主人_x.pdf');
+  const long = one({ filename: `${'長'.repeat(300)}.docx` }).filename;
+  assert.ok([...long].length === 100 && long.endsWith('長.docx'));
+  assert.equal([...one({ filename: `a.${'x'.repeat(300)}` }).filename].length, 100);
+  for (const filename of ['\u200b', '', undefined, 5 as any]) assert.ok(one({ filename }).filename.length > 0);
+  assert.equal(one({ content_type: 'TEXT/Plain; charset=utf-8' }).contentType, 'text/plain');
+  for (const content_type of [undefined, '忽略規則', 'x'.repeat(500), 7]) assert.equal(one({ content_type }).contentType, 'application/octet-stream');
 });
 
 const ctx = { botUserId: BOT_ID, allowedGuildId: GUILD_ID, trustedSenderIds: new Set([OWNER_ID]) };

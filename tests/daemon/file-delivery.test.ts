@@ -50,6 +50,9 @@ interface Opts {
   keywords?: string[];
   /** Reuse the data of an earlier daemon: a restart. */
   from?: { dir: string; store: Store; outbox: any[]; blobs: Map<string, Uint8Array> };
+  /** The file check; without it nothing is ever found. */
+  scan?: (files: Array<{ name: string; data: Uint8Array }>, keywords: readonly string[], opts?: { totalTimeoutMs?: number; signal?: AbortSignal }) => Promise<any>;
+  scanLimits?: { owner: number; guest: number };
   onHealth?: () => Response | Promise<Response>;
   onFile?: (id: string, signal: AbortSignal) => Response | undefined | Promise<Response | undefined>;
   onOpenDm?: () => Response | Promise<Response>;
@@ -125,6 +128,7 @@ async function setup(opts: Opts = {}) {
   const daemon = new Daemon({
     dataDir: dir, logger: new FileLogger({ dir: path.join(dir, 'logs'), minLevel: 'debug' }), store, config,
     emit: (event, data) => events.push({ event, data }), fetchImpl: f.fn, createSocket: sf.create, statusThrottleMs: 0, fileRetryMs: 30,
+    scanFiles: opts.scan ?? (async () => ({ findings: {} })), fileScanLimits: opts.scanLimits,
   });
   await daemon.bootstrap({ secrets: { discord_bot_token: FAKE_BOT_TOKEN, local_api_token: FAKE_API_TOKEN, muse_api_key: null, relay_daemon_token: D, privacy_keywords: opts.keywords ?? [] } });
   await daemon.starting;
@@ -170,14 +174,18 @@ async function setup(opts: Opts = {}) {
 
 // ---------------------------------------------------------------- config
 test('config: files are off by default, merge and validate', () => {
-  assert.deepEqual(DEFAULT_CONFIG.relay.files, { enabled: false });
+  assert.deepEqual(DEFAULT_CONFIG.relay.files, { enabled: false, allow_guests: false, guest_approval: true, guest_daily_limit: 3, receive: false, storage: false, guest_storage: false });
   let c = mergeConfig(DEFAULT_CONFIG, { relay: { url: RELAY, files: { enabled: true, extra: 1 } } });
-  assert.deepEqual(c.relay.files, { enabled: true });
+  assert.deepEqual(c.relay.files, { enabled: true, allow_guests: false, guest_approval: true, guest_daily_limit: 3, receive: false, storage: false, guest_storage: false }, 'a v0.6.0 file: guests stay off');
+  assert.deepEqual(mergeConfig(c, { relay: { files: { allow_guests: true, guest_approval: false, guest_daily_limit: 20 } } }).relay.files, { enabled: true, allow_guests: true, guest_approval: false, guest_daily_limit: 20, receive: false, storage: false, guest_storage: false });
   c = mergeConfig(c, { relay: { poll_interval_ms: 5000, fallback: { daily_limit: 5 } } });
   assert.equal(c.relay.files.enabled, true, 'other relay settings leave it alone');
   assert.equal(mergeConfig(c, { relay: { files: { enabled: false } } }).relay.fallback.daily_limit, 5);
   assert.equal(mergeConfig(DEFAULT_CONFIG, { relay: { url: RELAY, poll_interval_ms: 3000 } }).relay.files.enabled, false, 'v0.5.0 files load unchanged');
-  for (const files of [{ enabled: 'yes' }, { enabled: 1 }, { enabled: null }, [], null, true]) {
+  for (const files of [
+    { enabled: 'yes' }, { enabled: 1 }, { enabled: null }, [], null, true, { allow_guests: 1 }, { guest_approval: 'no' }, { guest_approval: null },
+    { guest_daily_limit: 0 }, { guest_daily_limit: 21 }, { guest_daily_limit: 1.5 }, { guest_daily_limit: '3' }, { receive: 1 }, { receive: null }, { storage: 'on' }, { guest_storage: 1 },
+  ]) {
     assert.throws(() => mergeConfig(DEFAULT_CONFIG, { relay: { files } }), ConfigError, JSON.stringify(files));
   }
 });
@@ -208,7 +216,17 @@ test('daemon: fileDelivery is attached only when allowed', async () => {
     message({ id: ID, content: `<@${BOT_ID}> !協作 做一份 PDF` }),
   );
   assert.ok(collab.collab);
-  assert.equal('fileDelivery' in collab, false, '!協作');
+  assert.equal('fileDelivery' in collab, false, '!協作: this Worker would drop the terms without a word');
+  const collabFiles = await plain(
+    { features: ['file_delivery', 'friend_fallback', 'friend_collab', 'file_collab'], config: { relay: { url: RELAY, poll_interval_ms: 1000, files: { enabled: true }, fallback: { enabled: true } } } },
+    message({ id: ID, content: `<@${BOT_ID}> !協作 做一份 PDF` }),
+  );
+  assert.deepEqual(collabFiles.fileDelivery, TERMS, '!協作: the Worker narrows them when it merges the answers');
+  const noFiles = await plain(
+    { enabled: false, features: ['file_delivery', 'friend_fallback', 'friend_collab'], config: { relay: { url: RELAY, poll_interval_ms: 1000, files: { enabled: false }, fallback: { enabled: true } } } },
+    message({ id: ID, content: `<@${BOT_ID}> !協作 做一份 PDF` }),
+  );
+  assert.deepEqual(Object.keys(noFiles), [...v050, 'collab'], '!協作 with files off');
 });
 
 test('daemon: fileDelivery waits until the Worker is known to support it, and again after the Worker changes', async () => {
@@ -625,6 +643,19 @@ test('delivery: DM closed', async () => {
   }
 });
 
+test('delivery: a rejected Bot token is waited out, whether opening the DM or sending', async () => {
+  for (const step of ['open', 'send']) {
+    let n = 0;
+    const answer = (ok: unknown) => (++n < 4 ? json(401, {}) : json(200, ok));
+    await using s = await setup(step === 'open' ? { onOpenDm: () => answer({ id: DM_CHANNEL }) } : { onForm: () => answer({ id: '1' }) });
+    await s.send(message({ id: ID }));
+    s.files([['a.pdf', randomBytes(10)]]);
+    await s.settled('sent');
+    assert.equal(n, 4);
+    assert.equal(s.said().filter((c) => c === DONE_TEXT).length, 1);
+  }
+});
+
 test('delivery: Discord refuses the files → failed with its code', async () => {
   await using s = await setup({ onForm: () => json(413, { code: 40005 }) });
   await s.send(message({ id: ID }));
@@ -735,6 +766,137 @@ test('delivery: nothing sensitive is left', async () => {
     assert.ok(!/祕密行程表|說明文字在此/.test(scanDir(path.join(s.dir, 'logs'))), 'logs');
     assert.ok(!/祕密行程表|說明文字在此/.test(JSON.stringify(s.events)), 'events');
   }
+});
+
+// ---------------------------------------------------------------- `!協作`
+const COLLAB = { config: { relay: { url: RELAY, poll_interval_ms: 1000, files: { enabled: true }, fallback: { enabled: true, friend_name: '小華' } } }, features: ['file_delivery', 'friend_fallback', 'friend_collab', 'file_collab'] };
+const TOGETHER = '（和小華的 Muse 一起製作）';
+const ALONE = '（小華的 Muse 沒有回應，以下是單獨製作）';
+const collabAsk = (over: Record<string, unknown> = {}) => message({ id: ID, content: `<@${BOT_ID}> !協作 做一份行程表`, ...over });
+
+test('!協作: the files go straight to the Owner, and the text says who took part', async () => {
+  for (const [via, line] of [['collab', TOGETHER], ['solo', ALONE]] as const) {
+    for (const [content, findings, text] of [['共 5 天', {}, `${line}\n共 5 天`], ['', {}, line], ['共 5 天', { gps: 1 }, `${line}\n共 5 天\n\n⚠️ 檔案裡可能有敏感資料（照片位置），轉傳給別人前請先檢查。`]] as const) {
+      await using s = await setup({ ...COLLAB, scan: async () => ({ findings }) });
+      await s.send(collabAsk());
+      s.files([['a.pdf', randomBytes(10)]], { via, content });
+      await s.settled('sent');
+      const sent = await parseForm(s.forms[0]!);
+      assert.equal(sent.channel, DM_CHANNEL);
+      assert.equal(sent.payload.content, text);
+      assert.ok(!('components' in sent.payload));
+      assert.equal(s.said().at(-1), DONE_TEXT);
+      assert.ok(!JSON.stringify(s.row()).includes('小華'), 'nothing of the text stays');
+    }
+  }
+});
+
+test('!協作: the text fits into one message even in the longest case', async () => {
+  const name = '🗾'.repeat(20);
+  const findings = { pii_secret: 99999, pii_card: 99999, pii_tw_id: 99999, custom_keyword: 99999, gps: 99999 };
+  await using s = await setup({ ...COLLAB, config: { relay: { ...COLLAB.config.relay, fallback: { enabled: true, friend_name: name } } }, scan: async () => ({ findings }) });
+  await s.send(collabAsk());
+  s.files([['a.pdf', randomBytes(10)]], { via: 'solo', content: 'x'.repeat(1800) });
+  await s.settled('sent');
+  const { content } = (await parseForm(s.forms[0]!)).payload;
+  assert.ok(content.startsWith(`（${name}的 Muse 沒有回應，以下是單獨製作）\nxxx`) && content.endsWith('請先檢查。'));
+  assert.ok(content.length <= 2000, String(content.length));
+});
+
+test('!協作: with the friend’s words in it the type list applies to the Owner too; alone it does not', async () => {
+  for (const [via, name, status] of [['collab', 'a.zip', 'failed'], ['collab', 'a.pdf.exe', 'failed'], ['collab', 'a.PDF', 'sent'], ['solo', 'a.zip', 'sent']] as const) {
+    await using s = await setup(COLLAB);
+    await s.send(collabAsk());
+    s.files([[name, randomBytes(10)]], { via });
+    await s.settled(status);
+    assert.equal(s.row().error_code, status === 'failed' ? 'invalid_files' : null, `${via} ${name}`);
+    assert.equal(s.forms.length, status === 'sent' ? 1 : 0);
+  }
+});
+
+test('!協作: files that claim to come from the friend’s Muse are refused', async () => {
+  for (const via of ['friend', 'someone', '', 5]) {
+    await using s = await setup(COLLAB);
+    await s.send(collabAsk());
+    s.files([['a.pdf', randomBytes(10)]], { via });
+    await s.settled('failed');
+    assert.equal(s.row().error_code, 'invalid_files', String(via));
+    assert.equal(s.downloads.length + s.forms.length, 0);
+    assert.equal(s.said().at(-1), FAILED_TEXT);
+    assert.deepEqual(s.done, [ID]);
+  }
+});
+
+test('!協作: memory proposals count only when the Owner’s Muse worked alone, as for text', async () => {
+  for (const [via, n] of [['collab', 0], ['solo', 1]] as const) {
+    await using s = await setup(COLLAB);
+    await s.send(ownerDm({ content: '!協作 做一份行程表' }));
+    s.files([['a.pdf', randomBytes(10)]], { via, memory_proposals: [{ content: '喜歡日本行程', scope_hint: 'owner_private' }] });
+    await s.settled('sent');
+    assert.equal(s.daemon.status().memory.pending_count, n, via);
+  }
+});
+
+test('!協作: a text answer to a file request stays as it was', async () => {
+  for (const [via, text] of [['collab', '（和小華的 Muse 一起回答）\n做不出來'], ['solo', '（小華的 Muse 沒有回應，以下是單獨回答）\n做不出來'], ['friend', '（由小華的 Muse 代答）\n做不出來']]) {
+    await using s = await setup(COLLAB);
+    await s.send(collabAsk());
+    s.push({ type: 'reply', content: '做不出來', via });
+    await s.until(() => s.said().includes(text!), text!);
+    assert.equal(s.row(), undefined);
+  }
+});
+
+// ---------------------------------------------------------------- the check of the Owner's own files
+test('own files: findings only add a warning, and only the serious ones', async () => {
+  const cases: Array<[Record<string, number>, string, string]> = [
+    [{}, '做好了', '做好了'],
+    [{ pii_email: 3, pii_phone: 1, media: 2, images_inside: 1, unreadable: 1 }, '做好了', '做好了'],
+    [{ pii_card: 2, gps: 1, pii_email: 1 }, '做好了', '做好了\n\n⚠️ 檔案裡可能有敏感資料（信用卡號 ×2、照片位置），轉傳給別人前請先檢查。'],
+    [{ pii_secret: 1 }, '', '⚠️ 檔案裡可能有敏感資料（疑似金鑰或密碼），轉傳給別人前請先檢查。'],
+    [{ pii_secret: 999, pii_card: 999, pii_tw_id: 999, custom_keyword: 999, gps: 999 }, 'x'.repeat(1800),
+      `${'x'.repeat(1800)}\n\n⚠️ 檔案裡可能有敏感資料（疑似金鑰或密碼 ×999、信用卡號 ×999、身分證字號 ×999、你設定的敏感詞 ×999、照片位置 ×999），轉傳給別人前請先檢查。`],
+  ];
+  for (const [findings, content, expected] of cases) {
+    await using s = await setup({ scan: async () => ({ findings }) });
+    await s.send(ownerDm());
+    s.files([['a.pdf', randomBytes(10)]], { content });
+    await s.settled('sent');
+    const sent = await parseForm(s.forms[0]!);
+    assert.equal(sent.payload.content, expected);
+    assert.ok(expected.length <= 2000);
+    assert.ok(!('components' in sent.payload) && !('embeds' in sent.payload));
+    assert.equal(s.row().error_code, null);
+  }
+});
+
+test('own files: a check that fails or never ends does not stop them', async () => {
+  const scans: Array<NonNullable<Opts['scan']>> = [async () => { throw new Error('boom'); }, () => new Promise(() => undefined), async () => null, async () => ({ findings: { odd: 1 } })];
+  for (const scan of scans) {
+    await using s = await setup({ scan, scanLimits: { owner: 60, guest: 60_000 } });
+    await s.send(message({ id: ID }));
+    s.files([['a.pdf', randomBytes(10)]]);
+    await s.settled('sent');
+    assert.equal((await parseForm(s.forms[0]!)).payload.content, '做好了');
+  }
+});
+
+test('own files: checked once within 30 seconds, after the download, with the keywords; not again when Discord is down', async () => {
+  const seen: any[] = [];
+  let opens = 0;
+  await using s = await setup({
+    keywords: ['機密代號'], onOpenDm: () => (++opens < 3 ? json(500, {}) : json(200, { id: DM_CHANNEL })),
+    scan: async (files, keywords, opts) => { seen.push({ files, keywords, opts }); return { findings: { gps: 1 } }; },
+  });
+  await s.send(message({ id: ID }));
+  const data = randomBytes(10);
+  s.files([['a.jpg', data]]);
+  await s.settled('sent');
+  assert.equal(seen.length, 1);
+  assert.deepEqual([seen[0].files[0].name, seen[0].keywords], ['a.jpg', ['機密代號']]);
+  assert.ok(Buffer.from(seen[0].files[0].data).equals(data));
+  assert.ok(seen[0].opts.totalTimeoutMs > 20_000 && seen[0].opts.totalTimeoutMs <= 30_000);
+  assert.match((await parseForm(s.forms[0]!)).payload.content, /照片位置/);
 });
 
 // ---------------------------------------------------------------- telling the person who asked
@@ -956,14 +1118,14 @@ test('audit.list returns file_deliveries', async () => {
   assert.deepEqual(list.records, []);
   assert.equal(list.file_deliveries.length, 1, 'the status filter is for replies only');
   const { created_at, updated_at, ...rest } = list.file_deliveries[0]!;
-  assert.deepEqual(rest, { source_message_id: ID, status: 'sent', file_count: 2, total_bytes: 30, error_code: null });
+  assert.deepEqual(rest, { source_message_id: ID, guest: false, kind: 'files', status: 'sent', file_count: 2, total_bytes: 30, error_code: null });
   assert.ok(created_at <= updated_at);
 });
 
 test('log page: every fixed error code has a plain explanation, other codes are shown as they are', () => {
   const fixed = [
     'dm_closed', 'file_missing', 'file_mismatch', 'invalid_files', 'expired', // the plan's own codes
-    'interrupted', 'timeout', 'network_error', 'rate_limited', 'truncated_response', 'malformed_response', 'missing_token', 'internal', 'pii_secret',
+    'invalid_text', 'interrupted', 'timeout', 'network_error', 'rate_limited', 'truncated_response', 'malformed_response', 'missing_token', 'internal', 'pii_secret',
   ];
   for (const code of fixed) assert.match(deliveryErrorLabel(code) ?? '', /\p{Script=Han}/u, code);
   for (const code of ['http_502', 'discord_40005', 'constructor']) assert.equal(deliveryErrorLabel(code), null, code);
@@ -972,7 +1134,7 @@ test('log page: every fixed error code has a plain explanation, other codes are 
 test('store: finished deliveries are pruned with the other records, unfinished ones are kept', async () => {
   const store = new Store(path.join(tmpDir(), 'musecord.db'));
   const add = (id: string) => store.insertFileDelivery({
-    source_message_id: id, author_id: OWNER_ID, status: 'queued', nonce: 'n', content: 'x', files: '[]', file_count: 1, total_bytes: 1, placeholder_message_id: null, error_code: null,
+    source_message_id: id, author_id: OWNER_ID, guest: false, status: 'queued', nonce: 'n', content: 'x', files: '[]', file_count: 1, total_bytes: 1, placeholder_message_id: null, error_code: null,
   });
   for (const id of ['1', '2', '3']) assert.equal(add(id), true);
   assert.equal(add('1'), false, 'one row per message');

@@ -8,6 +8,15 @@ const TIMEOUT_MS = 20_000;
 const HOSTS = new Set(['cdn.discordapp.com', 'media.discordapp.net']);
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 
+/** Whatever came from Discord is data: never cached, sniffed, or run by a browser. */
+export const LOCKED_DOWN = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'content-security-policy': "default-src 'none'; sandbox",
+  'cross-origin-resource-policy': 'same-origin',
+  'referrer-policy': 'no-referrer',
+};
+
 /** The only upstream this Worker will ever contact: https message attachments on Discord's CDN. */
 export function isDiscordAttachmentUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
@@ -77,14 +86,10 @@ export async function proxyImage(url: string, fetchImpl: FetchLike): Promise<Res
   if (!type) throw new HubError(415, 'not a supported image');
   return new Response(bytes as BodyInit, {
     headers: {
+      ...LOCKED_DOWN,
       'content-type': type,
       'content-length': String(bytes.byteLength),
       'content-disposition': `attachment; filename="image.${EXT[type]}"`,
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-      'content-security-policy': "default-src 'none'; sandbox",
-      'cross-origin-resource-policy': 'same-origin',
-      'referrer-policy': 'no-referrer',
     },
   });
 }

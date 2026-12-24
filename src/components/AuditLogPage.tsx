@@ -29,6 +29,8 @@ function statusBadge(status: ReplyStatus): { label: string; className: string } 
 
 const DELIVERY_STATUS: Record<FileDeliveryStatus, { label: string; className: string }> = {
   queued: { label: "等待傳送", className: "badge-info" },
+  awaiting_approval: { label: "等你確認", className: "badge-warn" },
+  approved: { label: "已確認，準備傳送", className: "badge-info" },
   sending: { label: "傳送中", className: "badge-info" },
   sent: { label: "已送出", className: "badge-ok" },
   failed: { label: "已失敗", className: "badge-err" },
@@ -309,6 +311,7 @@ export function AuditLogPage({
             <thead>
               <tr>
                 <th scope="col">時間</th>
+                <th scope="col">對象</th>
                 <th scope="col">狀態</th>
                 <th scope="col">檔案數</th>
                 <th scope="col">大小</th>
@@ -318,17 +321,19 @@ export function AuditLogPage({
             <tbody>
               {deliveries.map((d) => {
                 const badge = DELIVERY_STATUS[d.status] ?? { label: d.status, className: "badge-neutral" };
-                const reason = d.error_code ? deliveryErrorLabel(d.error_code) : null;
+                const isText = d.kind === "text";
+                const reason = d.error_code ? deliveryErrorLabel(d.error_code, d.guest) : null;
                 return (
                   <tr key={d.source_message_id}>
                     <th scope="row" className="mono">
                       {formatTime(d.updated_at)}
                     </th>
+                    <td>{d.guest ? "其他人" : "你"}</td>
                     <td>
                       <span className={`badge ${badge.className}`}>{badge.label}</span>
                     </td>
-                    <td className="mono">{d.file_count}</td>
-                    <td className="mono">{formatSize(d.total_bytes)}</td>
+                    <td className={isText ? undefined : "mono"}>{isText ? "私訊文字" : d.file_count}</td>
+                    <td className="mono">{isText ? "—" : formatSize(d.total_bytes)}</td>
                     <td>
                       {d.error_code ? (
                         <span>

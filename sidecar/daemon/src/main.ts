@@ -6,6 +6,7 @@ import { Daemon } from './daemon.ts';
 import { Store } from './db.ts';
 import { IpcServer } from './ipc.ts';
 import { FileLogger } from './logger.ts';
+import { scanMain } from './scan-worker.ts';
 
 function parseArgs(argv: string[]): { dataDir: string } {
   const i = argv.indexOf('--data-dir');
@@ -73,6 +74,7 @@ async function main() {
   ipc.on('memory.update', (p) => daemon.memoryUpdate(p));
   ipc.on('memory.delete', (p) => daemon.memoryDelete(p));
   ipc.on('memory.cloud_action', (p) => daemon.memoryCloudAction(p));
+  ipc.on('files.clear_fingerprints', () => daemon.clearFingerprints());
   ipc.on('music.state', () => daemon.musicState());
   ipc.on('music.play', (p) => daemon.musicPlay(p));
   ipc.on('music.pause', (p) => daemon.musicAction('pause', p));
@@ -97,7 +99,9 @@ async function main() {
   process.on('SIGTERM', () => void shutdown(0));
 }
 
-main().catch((err) => {
+// The scan process gets no data directory, log, database or IPC.
+if (process.argv[2] === '--scan-files') void scanMain();
+else main().catch((err) => {
   try {
     process.stderr.write(`MuseCord daemon 無法啟動：${(err as Error)?.message ?? String(err)}\n`);
   } catch { /* ignore */ }

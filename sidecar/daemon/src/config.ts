@@ -83,6 +83,22 @@ export interface FallbackConfig {
   daily_limit: number;
 }
 
+/** `enabled`: Muse may send files by DM, to the Owner, and to the people already let in once `allow_guests` is on. */
+export interface FilesConfig {
+  enabled: boolean;
+  allow_guests: boolean;
+  /** Ask the Owner before every guest file. Off: only before those the check could not clear. */
+  guest_approval: boolean;
+  /** Per person in 24 hours. */
+  guest_daily_limit: number;
+  /** Independent of the above: Muse may read the Owner's attachments other than images. */
+  receive: boolean;
+  /** Also independent: Muse may keep files on its own computer, in folders MuseCord names. */
+  storage: boolean;
+  /** Everyone else who may get files has an area of their own; needs `storage` and `allow_guests`. */
+  guest_storage: boolean;
+}
+
 export interface Config {
   version: 1;
   allowed_guild_id: string | null;
@@ -94,8 +110,7 @@ export interface Config {
   personas: Persona[];
   active_persona_id: string | null;
   announce_on_switch: boolean;
-  /** `files`: Muse may send files to the Owner's DM. */
-  relay: { url: string | null; poll_interval_ms: number; fallback: FallbackConfig; files: { enabled: boolean } };
+  relay: { url: string | null; poll_interval_ms: number; fallback: FallbackConfig; files: FilesConfig };
   access: AccessConfig;
   privacy: PrivacyConfig;
   memory: MemoryConfig;
@@ -128,7 +143,7 @@ export const DEFAULT_CONFIG: Config = {
     url: null,
     poll_interval_ms: 3000,
     fallback: { enabled: false, friend_name: '朋友', allow_dm: false, collab_guests: false, wait_seconds: 180, daily_limit: 20 },
-    files: { enabled: false },
+    files: { enabled: false, allow_guests: false, guest_approval: true, guest_daily_limit: 3, receive: false, storage: false, guest_storage: false },
   },
   access: {
     friends: { enabled: false, user_ids: [] },
@@ -339,7 +354,11 @@ export function validateConfig(c: Config): void {
   }
   if (!isInt(fb.wait_seconds, 60, 480)) throw new ConfigError('代答等待時間必須介於 60–480 秒');
   if (!isInt(fb.daily_limit, 1, 100)) throw new ConfigError('每日代答上限必須介於 1–100');
-  if (typeof c.relay.files.enabled !== 'boolean') throw new ConfigError('傳送檔案開關必須是布林值');
+  const files = c.relay.files;
+  if ([files.enabled, files.allow_guests, files.guest_approval, files.receive, files.storage, files.guest_storage].some((v) => typeof v !== 'boolean')) {
+    throw new ConfigError('傳送檔案開關必須是布林值');
+  }
+  if (!isInt(files.guest_daily_limit, 1, 20)) throw new ConfigError('每人每天的檔案次數必須介於 1–20');
   if (m.kind === 'relay' && !c.relay.url) throw new ConfigError('使用 Muse 中繼模式時必須填寫 Worker 網址');
 
   const a = c.access;

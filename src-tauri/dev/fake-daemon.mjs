@@ -61,7 +61,7 @@ const DEFAULT_CONFIG = {
     url: null,
     poll_interval_ms: 3000,
     fallback: { enabled: false, friend_name: "朋友", allow_dm: false, collab_guests: false, wait_seconds: 180, daily_limit: 20 },
-    files: { enabled: false },
+    files: { enabled: false, allow_guests: false, guest_approval: true, guest_daily_limit: 3, receive: false, storage: false, guest_storage: false },
   },
   access: {
     friends: { enabled: false, user_ids: [] },
@@ -81,7 +81,11 @@ function loadConfig() {
       ...parsed,
       api: { ...DEFAULT_CONFIG.api, ...(parsed.api || {}) },
       muse: { ...DEFAULT_CONFIG.muse, ...(parsed.muse || {}) },
-      relay: { ...DEFAULT_CONFIG.relay, ...(parsed.relay || {}) },
+      relay: {
+        ...DEFAULT_CONFIG.relay,
+        ...(parsed.relay || {}),
+        files: { ...DEFAULT_CONFIG.relay.files, ...(parsed.relay?.files || {}) },
+      },
       access: {
         ...DEFAULT_CONFIG.access,
         ...(parsed.access || {}),
@@ -169,15 +173,28 @@ const fileDeliveries = [
   ["queued", 1, 48_200, null],
   ["sending", 1, 20_971_520, null],
   ["unknown", 1, 512_000, "timeout"],
-  ["blocked", 1, 900, null],
   ["declined", 1, 120_000, null],
   ["failed", 1, 240_000, "dm_closed"],
   ["failed", 3, 1_048_576, "file_missing"],
   ["failed", 1, 73_000, "file_mismatch"],
   ["failed", 5, 20_000_000, "invalid_files"],
   ["failed", 1, 64_000, "expired"],
-].map(([status, file_count, total_bytes, error_code], i) => ({
+  ["awaiting_approval", 1, 310_000, null, true],
+  ["approved", 2, 820_000, null, true],
+  ["sent", 1, 95_000, null, true],
+  ["declined", 1, 95_000, "owner_declined", true],
+  ["declined", 1, 95_000, "approval_expired", true],
+  ["declined", 1, 95_000, "owner_dm_closed", true],
+  ["failed", 1, 95_000, "dm_closed", true],
+  ...["pii_secret", "pii_card", "pii_tw_id", "custom_keyword", "gps", "other_person_file"].map((c) => ["blocked", 1, 12_000, c, true]),
+  ["sent", 0, 0, null, false, "text"],
+  ["sent", 0, 0, null, true, "text"],
+  ["blocked", 0, 0, "custom_keyword", true, "text"],
+  ["failed", 0, 0, "invalid_text", true, "text"],
+].map(([status, file_count, total_bytes, error_code, guest = false, kind = "files"], i) => ({
   source_message_id: String(1320000000000000100n + BigInt(i)),
+  guest,
+  kind,
   status,
   file_count,
   total_bytes,
@@ -185,6 +202,8 @@ const fileDeliveries = [
   created_at: nowIso,
   updated_at: nowIso,
 }));
+
+let fingerprintCount = 12;
 
 function sendFrame(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
@@ -240,7 +259,7 @@ function getStatusSnapshot() {
       last_poll_at: relayHealth.last_poll_at,
       pending_inbox: relayHealth.pending_inbox,
       friend: { supported: true, collab: true, token_set: true, last_seen_at: null },
-      files: { supported: true },
+      files: { supported: true, guests: true, receive: true, storage: true, collab: true },
     },
   };
 }
@@ -454,8 +473,14 @@ function validateAndMergeConfig(patch) {
       fallback: { ...next.relay.fallback, ...patch.relay.fallback },
       files: { ...next.relay.files, ...patch.relay.files },
     };
-    if (typeof r.files.enabled !== "boolean") {
-      return { error: { code: "invalid_params", message: "relay.files.enabled 必須為布林值。" } };
+    for (const key of ["enabled", "allow_guests", "guest_approval", "receive", "storage", "guest_storage"]) {
+      if (typeof r.files[key] !== "boolean") {
+        return { error: { code: "invalid_params", message: `relay.files.${key} 必須為布林值。` } };
+      }
+    }
+    const guestLimit = r.files.guest_daily_limit;
+    if (!Number.isInteger(guestLimit) || guestLimit < 1 || guestLimit > 20) {
+      return { error: { code: "invalid_params", message: "guest_daily_limit 須為 1–20。" } };
     }
     if (r.url !== null && r.url !== "") {
       if (typeof r.url !== "string" || !/^https:\/\/.+/i.test(r.url)) {
@@ -713,6 +738,12 @@ function handleRequest(req) {
         id,
         result: { ok: Boolean(museHealth.ok), detail: museHealth.detail, latency_ms: latency },
       });
+    }
+
+    case "files.clear_fingerprints": {
+      const deleted = fingerprintCount;
+      fingerprintCount = 0;
+      return sendFrame({ id, result: { ok: true, deleted } });
     }
 
     case "audit.list": {
