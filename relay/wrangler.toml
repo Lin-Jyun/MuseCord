@@ -15,3 +15,4 @@ new_sqlite_classes = ["RelayHub"]
 # Secrets (set with `npx wrangler secret put <NAME>`, never commit):
 #   DAEMON_TOKEN  — MuseCord ↔ Worker
 #   MUSE_TOKEN    — Muse ↔ Worker
+#   FRIEND_TOKEN  — optional: a friend's Muse ↔ Worker (docs/friend-muse-setup.md)

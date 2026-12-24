@@ -5,14 +5,14 @@ MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都�
 
 ## 端點
 
-所有請求都要 `Authorization: Bearer <token>`，daemon 端用 `DAEMON_TOKEN`，Muse 端用 `MUSE_TOKEN`。回應一律 `Cache-Control: no-store`。
+所有請求都要 `Authorization: Bearer <token>`，daemon 端用 `DAEMON_TOKEN`，Muse 端用 `MUSE_TOKEN`，朋友的 Muse 用選填的 `FRIEND_TOKEN`（三把必須不同）。回應一律 `Cache-Control: no-store`。
 
 | 端點 | 誰用 | Body / Query | 回應 |
 | :--- | :--- | :--- | :--- |
 | `POST /daemon/inbox` | MuseCord | `{ messages: MuseInboundMessage[] }`（1–50 則，每則 ≤ 32KB） | `{ accepted: string[], duplicates: string[], rejected: string[] }` |
 | `GET /daemon/outbox?limit=20` | MuseCord | — | `{ items: OutboxItem[] }`（見下方形狀） |
 | `POST /daemon/outbox/ack` | MuseCord | `{ ids: number[] }` | `{ acked }` |
-| `GET /daemon/health` | MuseCord | — | `{ ok, protocol_version: 3, features: string[], inbox_pending, inbox_claimed, admin_pending, outbox, muse_last_seen_at }`（v0.3.0 daemon 用 `protocol_version` 偵測舊 Worker） |
+| `GET /daemon/health` | MuseCord | — | `{ ok, protocol_version: 3, features: string[], inbox_pending, inbox_claimed, admin_pending, outbox, muse_last_seen_at, friend_last_seen_at, friend_token_set }`（v0.3.0 daemon 用 `protocol_version` 偵測舊 Worker） |
 | `POST /daemon/admin` | MuseCord | `{ request_id: "adm_<uuid>", action: "list"\|"forget"\|"sync_policy", target?: string (forget 必填, ≤500), policy?: object }` | `{ ok, request_id, duplicate }`；**獨立的 `admin_queue`，不進聊天 inbox** |
 | `POST /muse/claim` | Muse | `{ max?: 1–10 (5), lease_seconds?: 15–600 (120) }` | `{ messages: [MuseInboundMessage & { claim: { attempt, lease_until } }] }`；每則自動寫入 `progress`（`stage: "claimed"`） |
 | `POST /muse/reply` | Muse | `{ source_message_id, content?, tool_calls?: Array<{ name, args }>, memory_proposals?: Array<{ content, scope_hint? }> }` | `{ ok }`；**同一則只接受第一次，之後 409** |
@@ -22,9 +22,24 @@ MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都�
 | `POST /muse/admin/result` | Muse | `{ request_id, ok: boolean, detail?: string (≤4000), data?: unknown }` | `{ ok }`；只接受 `admin_queue` 中的任務，完成後標記 `done` 且永不送往 Discord |
 | `GET /muse/image?id=<messageId>&n=<0–3>` | Muse | — | 圖片本體；規則見下方「看圖」 |
 | `POST /muse/ack` | Muse | `{ source_message_id }`（決定不回覆） | `{ ok }`；寫入一筆 `ack` outbox；若該訊息已有回覆紀錄則不再寫 `ack` |
-| `GET /muse/health` | Muse | — | 同 daemon health |
+| `GET /muse/health` | Muse | — | 同 daemon health，但沒有 `friend_token_set` |
+| `POST /friend/claim` | 朋友的 Muse | `{ max?: 1–5 (1), lease_seconds?: 15–600 (120) }` | `{ messages: [{ messageId, authorDisplayName, content, claim: { lease_until } }] }` |
+| `POST /friend/reply` | 朋友的 Muse | `{ source_message_id, content }`（≤ 20000 字，只收文字） | `{ ok }`；已有人回覆 `409`，逾時 `410` |
+| `POST /friend/ack` | 朋友的 Muse | `{ source_message_id }`（不代答） | `{ ok }`；原本的 Muse 仍可回覆 |
+| `GET /friend/health` | 朋友的 Muse | — | `{ ok }` |
 
 `MuseInboundMessage` 欄位：`messageId, channelId, guildId, authorId, authorDisplayName, isDM, trustScope ("owner"|"friend"|"public"), conversationKey, content, timestamp, persona ({ id, name, emoji, prompt } | null)`；v0.3.0 另可帶 `visibility`、`privacyContext`、`memoryPolicy`；附圖時另帶 `attachments`（`[{ id, filename, contentType, size, width, height, url }]`，最多 4 張，只有 Discord CDN 連結、不含圖片本體）；`/muse/claim` 會拿掉 `url`，改給 `imagePath`。`/daemon/inbox` 會以 400 拒絕 `kind: "memory_admin"`（管理任務只走 `/daemon/admin`，舊 watcher 的 `/muse/claim` 永遠看不到）。
+
+### 朋友的 Muse 代答（`/friend/*`，選填）
+
+MuseCord 在訊息附上 `fallback: { wait_seconds: 60–480, daily_limit: 1–100 }` 時，原本的 Muse 沒回覆就開放給朋友的 Muse 領取。沒有這個欄位就絕不轉交。設定步驟見 [docs/friend-muse-setup.md](../docs/friend-muse-setup.md)。
+
+- **轉交什麼**：只有 `messageId`、`authorDisplayName`、`content`。Owner 以外的訊息、附圖的訊息，即使帶了 `fallback` 也不轉交。
+- **何時轉交**：送達後 `wait_seconds`。原本的 Muse 回報 `searching`／`drafting`（或第一次領取時的 `thinking`）會重新計時，最多到送達後 8 分鐘；它用完 5 次領取則立即轉交。
+- **只有一個回覆**：先到的算數，另一方得到 `409`，轉交內容立即清除。
+- **逾時**：朋友領取後 10 分鐘沒回覆就作廢；雙方都不會再處理時才送出 `expired`。
+- **每日上限**：以 24 小時內領取的訊息數計算，訊息編號保留 2 天，內容最多 24 小時。
+- **停用**：`npx wrangler secret delete FRIEND_TOKEN` 後，`/friend/*` 一律回 `401`。
 
 ### 看圖（`GET /muse/image`）
 
@@ -58,9 +73,9 @@ Muse 只需要連到這個 Worker，圖片由 Worker 當場向 Discord 抓取並
 
 | `type` | 欄位 | 說明 |
 | :--- | :--- | :--- |
-| `reply` | `{ id, type, source_message_id, content, tool_calls?, memory_proposals? }` | `content` 為回覆文字；有工具呼叫時附 `tool_calls`，有記憶提議時附 `memory_proposals`（daemon 只在該訊息 `allowWrite` 時收錄），其餘情況省略。 |
+| `reply` | `{ id, type, source_message_id, content, tool_calls?, memory_proposals?, via? }` | `content` 為回覆文字；有工具呼叫時附 `tool_calls`，有記憶提議時附 `memory_proposals`（daemon 只在該訊息 `allowWrite` 時收錄），朋友的 Muse 代答時附 `via: "friend"`，其餘情況省略。 |
 | `typing` | `{ id, type, source_message_id }` | 舊行為不變。 |
-| `progress` | `{ id, type, source_message_id, stage, label? }` | `stage` 為 `claimed`（claim 自動寫入）／`thinking`／`searching`／`drafting`；`label` 選填 ≤ 60 字（前後空白去除、控制字元移除）。同一來源最多保留最新一筆未拉取進度（刪舊插新）。 |
+| `progress` | `{ id, type, source_message_id, stage, label? }` | `stage` 為 `claimed`（claim 自動寫入）／`thinking`／`searching`／`drafting`，以及 `handover`（朋友的 Muse 已接手）／`handback`（朋友不代答，改等原本的 Muse）；`label` 選填 ≤ 60 字（前後空白去除、控制字元移除）。同一來源最多保留最新一筆未拉取進度（刪舊插新）。 |
 | `admin_result` | `{ id, type, source_message_id (= request_id), ok, detail?, data? }` | 只由 `admin_queue` 任務產生（含逾時／`not_supported` 自動回報）；`detail` ≤ 4000 字、`data` 為 JSON 值。結果僅供 App 讀取，絕不進 Discord。 |
 | `ack` | `{ id, type, source_message_id }` | Muse 決定不回覆；daemon 據此刪除進度佔位訊息。同一訊息只會有一筆。 |
 | `expired` | `{ id, type, source_message_id }` | 訊息領取達 5 次仍未處理而過期時發出一次（同一來源去重）；daemon 據此把佔位訊息改為逾時提示。 |

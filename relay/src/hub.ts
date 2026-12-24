@@ -3,6 +3,7 @@
  *
  *  daemon ──POST /daemon/inbox──▶ inbox ──POST /muse/claim──▶ Muse
  *  daemon ◀─GET /daemon/outbox─── outbox ◀─POST /muse/reply, /muse/progress── Muse
+ *                                 outbox ◀─POST /friend/reply── friend's Muse (only after the wait)
  *
  * Only the first reply per source message is accepted (409 afterwards). Trusted message content
  * lives here only until it is handled, and never longer than 24 hours.
@@ -36,11 +37,20 @@ export const LIMITS = {
   imageFetchesPerImage: 5,
   imageFetchesPerWindow: 60,
   imageWindowMs: 600_000,
+  fallbackWaitMin: 60,
+  fallbackWaitMax: 480,
+  /** Latest handover after arrival; an unanswered message expires after about 10 minutes (5 leases). */
+  fallbackCapMs: 480_000,
+  /** How long the friend's Muse has to answer once it took a message. */
+  friendWindowMs: 600_000,
+  /** How long to wait for the friend's Muse once the Owner's Muse has given up. */
+  friendGraceMs: 120_000,
+  friendDailyMax: 100,
 };
 
 /** Relay protocol advertised by GET /daemon/health so a newer daemon can detect an old Worker. */
 export const PROTOCOL_VERSION = 3;
-export const FEATURES = ['progress', 'memory_admin', 'tool_calls', 'memory_proposals', 'image_proxy'] as const;
+export const FEATURES = ['progress', 'memory_admin', 'tool_calls', 'memory_proposals', 'image_proxy', 'friend_fallback'] as const;
 
 /** Shape returned by GET /daemon/outbox (fields depend on `type`). */
 export interface RelayOutboxItem {
@@ -63,6 +73,8 @@ export interface RelayOutboxItem {
   data?: unknown;
   /** optional AI memory proposals for `reply` items (the daemon decides whether to keep them). */
   memory_proposals?: MemoryProposal[];
+  /** set on `reply` items written by the friend's Muse instead of the Owner's. */
+  via?: 'friend';
 }
 
 export interface MemoryProposal {
@@ -216,6 +228,17 @@ function withImagePaths(msg: Record<string, unknown>, id: string): Record<string
   return { ...msg, attachments };
 }
 
+/** Handover terms MuseCord attached to a message; null means the friend's Muse must never see it. */
+function fallbackTerms(m: Record<string, unknown>): { waitMs: number; dailyLimit: number } | null {
+  const f = m.fallback;
+  if (!isPlainObject(f) || m.trustScope !== 'owner' || m.attachments !== undefined) return null;
+  if (typeof m.content !== 'string' || !m.content.trim()) return null;
+  const { wait_seconds: wait, daily_limit: limit } = f as { wait_seconds?: unknown; daily_limit?: unknown };
+  const int = (v: unknown, min: number, max: number): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+  if (!int(wait, LIMITS.fallbackWaitMin, LIMITS.fallbackWaitMax) || !int(limit, 1, LIMITS.friendDailyMax)) return null;
+  return { waitMs: wait * 1000, dailyLimit: limit };
+}
+
 export class HubError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -246,10 +269,11 @@ export class Hub {
       content TEXT,                  -- reply text, or JSON for progress / admin_result
       tool_calls TEXT,               -- JSON tool_calls array for reply items (added in v0.3.0)
       memory_proposals TEXT,         -- JSON memory_proposals array for reply items (added in v0.3.0)
+      via TEXT,                      -- 'friend' when the friend's Muse answered
       created_at INTEGER NOT NULL
     )`);
     // Safe migrations for Durable Objects created before these columns existed.
-    for (const col of ['tool_calls', 'memory_proposals']) {
+    for (const col of ['tool_calls', 'memory_proposals', 'via']) {
       try {
         sql.exec(`SELECT ${col} FROM outbox LIMIT 0`).toArray();
       } catch {
@@ -268,6 +292,19 @@ export class Hub {
       attempts INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     )`);
+    // Messages the friend's Muse may take over once the Owner's Muse stays silent. Separate from the
+    // inbox so the Owner's watcher keeps working unchanged. Rows outlive their text (daily limit).
+    sql.exec(`CREATE TABLE IF NOT EXISTS fallback (
+      source_message_id TEXT PRIMARY KEY,
+      payload TEXT NOT NULL,         -- messageId, authorDisplayName, content; '{}' once settled
+      status TEXT NOT NULL,          -- waiting | claimed | done | declined | expired
+      wait_ms INTEGER NOT NULL,
+      available_at INTEGER NOT NULL,
+      daily_limit INTEGER NOT NULL,
+      offered_at INTEGER,            -- first claim by the friend's Muse
+      claim_until INTEGER,
+      created_at INTEGER NOT NULL
+    )`);
     sql.exec(`CREATE TABLE IF NOT EXISTS replied (source_message_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)`);
     // One row per image download (ids only, never links); backs the download limits.
     sql.exec(`CREATE TABLE IF NOT EXISTS image_fetches (source_message_id TEXT NOT NULL, idx INTEGER NOT NULL, created_at INTEGER NOT NULL)`);
@@ -281,6 +318,9 @@ export class Hub {
   /** Retention; runs at the start of every entry point so no idle period can stretch it past 24h. */
   cleanup(): void {
     const t = this.now();
+    this.expireFriend(t); // needs the inbox rows, so it runs before they are pruned
+    this.sql.exec(`UPDATE fallback SET status = 'expired', payload = '{}' WHERE status IN ('waiting','claimed') AND created_at < ?`, t - 86_400_000);
+    this.sql.exec(`DELETE FROM fallback WHERE created_at < ?`, t - 2 * 86_400_000);
     this.sql.exec(`DELETE FROM inbox WHERE status IN ('done','expired') AND created_at < ?`, t - 3_600_000);
     this.sql.exec(`DELETE FROM inbox WHERE created_at < ?`, t - 86_400_000);
     this.sql.exec(`DELETE FROM outbox WHERE created_at < ?`, t - 86_400_000);
@@ -312,6 +352,141 @@ export class Hub {
     }
   }
 
+  // ------------------------------------------------------------------ handover to the friend's Muse
+  private fallbackStatus(id: string): string | null {
+    const row = this.rows(`SELECT status FROM fallback WHERE source_message_id = ?`, id)[0];
+    return row ? String(row.status) : null;
+  }
+
+  private settleFallback(id: string, status: 'done' | 'declined' | 'expired'): void {
+    this.sql.exec(`UPDATE fallback SET status = ?, payload = '{}' WHERE source_message_id = ?`, status, id);
+  }
+
+  /** Keep only the latest unpulled progress item per message. */
+  private putProgress(id: string, item: { stage: string; label?: string }): void {
+    this.sql.exec(`DELETE FROM outbox WHERE source_message_id = ? AND type = 'progress'`, id);
+    this.sql.exec(`INSERT INTO outbox (type, source_message_id, content, created_at) VALUES ('progress', ?, ?, ?)`, id, JSON.stringify(item), this.now());
+  }
+
+  private emitExpired(id: string): void {
+    if (this.rows(`SELECT 1 FROM outbox WHERE type = 'expired' AND source_message_id = ?`, id).length > 0) return;
+    this.sql.exec(`INSERT INTO outbox (type, source_message_id, created_at) VALUES ('expired', ?, ?)`, id, this.now());
+  }
+
+  /** The Owner's Muse is demonstrably working: restart the wait, but never past the cap. */
+  private postponeFallback(id: string, stage: string): void {
+    // Watchers send "thinking" from a script right after claiming, even when no model will answer.
+    // Past the first claim it therefore proves nothing; "searching" and "drafting" always count.
+    if (stage === 'thinking' && this.rows(`SELECT 1 FROM inbox WHERE source_message_id = ? AND attempts > 1`, id).length > 0) return;
+    this.sql.exec(
+      `UPDATE fallback SET available_at = MAX(available_at, MIN(? + wait_ms, created_at + ?)) WHERE source_message_id = ? AND status = 'waiting'`,
+      this.now(), LIMITS.fallbackCapMs, id,
+    );
+  }
+
+  /** The friend's Muse is out of the picture; tell the daemon who (if anyone) is still on it. */
+  private handBack(id: string): void {
+    const row = this.rows(`SELECT status FROM inbox WHERE source_message_id = ?`, id)[0];
+    if (row && String(row.status) !== 'expired') this.putProgress(id, { stage: 'handback' });
+    else this.emitExpired(id);
+  }
+
+  /** The friend's Muse never answered within its window, or never came for a message the Owner's Muse gave up on. */
+  private expireFriend(t: number): void {
+    const stale = this.rows(
+      `SELECT source_message_id FROM fallback
+       WHERE (status = 'claimed' AND offered_at < ?)
+          OR (status = 'waiting' AND available_at < ? AND source_message_id IN (SELECT source_message_id FROM inbox WHERE status = 'expired'))`,
+      t - LIMITS.friendWindowMs, t - LIMITS.friendGraceMs,
+    );
+    for (const r of stale) {
+      const id = String(r.source_message_id);
+      this.settleFallback(id, 'expired');
+      // Unless the Owner's Muse is on it right now, nobody will answer: stop waiting.
+      this.sql.exec(
+        `UPDATE inbox SET status = 'expired', payload = '{}' WHERE source_message_id = ? AND (status = 'pending' OR (status = 'claimed' AND claim_until < ?))`,
+        id, t,
+      );
+      this.handBack(id);
+    }
+  }
+
+  friendHealth(): { ok: true } {
+    this.cleanup();
+    this.touchFriend();
+    return { ok: true };
+  }
+
+  private touchFriend() {
+    this.sql.exec(`INSERT INTO meta (k, v) VALUES ('friend_last_seen', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, String(this.now()));
+  }
+
+  /** Lease messages the Owner's Muse left unanswered (text only, within the daily limit). */
+  friendClaim(body: unknown): { messages: unknown[] } {
+    const b = (body ?? {}) as { max?: unknown; lease_seconds?: unknown };
+    const max = Math.min(Math.max(1, Number.isInteger(b.max) ? (b.max as number) : 1), 5);
+    const lease = Math.min(Math.max(LIMITS.leaseMin, Number.isInteger(b.lease_seconds) ? (b.lease_seconds as number) : 120), LIMITS.leaseMax);
+    this.cleanup();
+    this.touchFriend();
+    const t = this.now();
+    const rows = this.rows(
+      `SELECT source_message_id, payload, daily_limit, offered_at FROM fallback
+       WHERE (status = 'waiting' AND available_at <= ?) OR (status = 'claimed' AND claim_until < ?)
+       ORDER BY created_at LIMIT ?`,
+      t, t, max,
+    );
+    let used = Number(this.rows(`SELECT COUNT(*) AS n FROM fallback WHERE offered_at > ?`, t - 86_400_000)[0].n);
+    const messages: unknown[] = [];
+    for (const r of rows) {
+      const id = String(r.source_message_id);
+      const first = r.offered_at == null;
+      if (first && used >= Number(r.daily_limit)) continue;
+      if (first) used++;
+      const until = t + lease * 1000;
+      this.sql.exec(`UPDATE fallback SET status = 'claimed', offered_at = COALESCE(offered_at, ?), claim_until = ? WHERE source_message_id = ?`, t, until, id);
+      if (first) this.putProgress(id, { stage: 'handover' });
+      messages.push({ ...parseJsonObject(r.payload), claim: { lease_until: new Date(until).toISOString() } });
+    }
+    return { messages };
+  }
+
+  /** Only a message the friend's Muse was actually handed, and that nobody has settled yet. */
+  private requireHandedOver(raw: unknown): string {
+    this.cleanup();
+    if (typeof raw !== 'string' || !SNOWFLAKE.test(raw)) throw new HubError(400, 'invalid source_message_id');
+    const status = this.fallbackStatus(raw);
+    if (status === null) throw new HubError(404, 'unknown source_message_id');
+    if (status === 'waiting') throw new HubError(409, 'message is not claimed');
+    if (status === 'expired') throw new HubError(410, 'expired');
+    if (status !== 'claimed') throw new HubError(409, 'already handled');
+    return raw;
+  }
+
+  friendReply(body: unknown): { ok: true } {
+    const b = (body ?? {}) as { source_message_id?: unknown; content?: unknown; tool_calls?: unknown; memory_proposals?: unknown };
+    if (b.tool_calls !== undefined || b.memory_proposals !== undefined) throw new HubError(400, 'only text replies are allowed');
+    if (typeof b.content !== 'string' || !b.content.trim()) throw new HubError(400, 'content required');
+    if (b.content.length > LIMITS.replyChars) throw new HubError(413, 'content too long');
+    const id = this.requireHandedOver(b.source_message_id);
+    this.touchFriend();
+    const t = this.now();
+    this.sql.exec(`INSERT INTO replied (source_message_id, created_at) VALUES (?, ?)`, id, t);
+    this.sql.exec(`DELETE FROM outbox WHERE source_message_id = ? AND type = 'progress'`, id);
+    this.sql.exec(`INSERT INTO outbox (type, source_message_id, content, via, created_at) VALUES ('reply', ?, ?, 'friend', ?)`, id, b.content, t);
+    this.sql.exec(`UPDATE inbox SET status = 'done', payload = '{}' WHERE source_message_id = ?`, id);
+    this.settleFallback(id, 'done');
+    return { ok: true };
+  }
+
+  /** The friend's Muse declines; the Owner's Muse may still answer. */
+  friendAck(body: unknown): { ok: true } {
+    const id = this.requireHandedOver((body as { source_message_id?: unknown } | null)?.source_message_id);
+    this.touchFriend();
+    this.settleFallback(id, 'declined');
+    this.handBack(id);
+    return { ok: true };
+  }
+
   // ------------------------------------------------------------------ daemon side
   /**
    * Validate the whole batch before writing anything. Oversized items are reported in `rejected`
@@ -321,24 +496,33 @@ export class Hub {
     this.cleanup();
     const msgs = (body as { messages?: unknown })?.messages;
     if (!Array.isArray(msgs) || msgs.length === 0 || msgs.length > LIMITS.batch) throw new HubError(400, 'messages must be 1-50 items');
-    const items: Array<{ id: string; payload: string }> = [];
+    const items: Array<{ id: string; payload: string; msg: Record<string, unknown> }> = [];
     const rejected: string[] = [];
     for (const m of msgs) {
       const id = (m as { messageId?: unknown })?.messageId;
       if (typeof id !== 'string' || !SNOWFLAKE.test(id)) throw new HubError(400, 'invalid messageId');
       if ((m as { kind?: unknown })?.kind === 'memory_admin') throw new HubError(400, 'memory_admin tasks must use POST /daemon/admin');
-      const payload = JSON.stringify(m);
+      const { fallback: _terms, ...forMuse } = m as Record<string, unknown>;
+      const payload = JSON.stringify(forMuse);
       if (new TextEncoder().encode(payload).length > LIMITS.payloadBytes) rejected.push(id);
-      else items.push({ id, payload });
+      else items.push({ id, payload, msg: m as Record<string, unknown> });
     }
     const accepted: string[] = [];
     const duplicates: string[] = [];
-    for (const { id, payload } of items) {
+    for (const { id, payload, msg } of items) {
       if (this.rows(`SELECT 1 FROM inbox WHERE source_message_id = ?`, id).length > 0) {
         duplicates.push(id);
         continue;
       }
       this.sql.exec(`INSERT INTO inbox (source_message_id, payload, status, attempts, created_at) VALUES (?, ?, 'pending', 0, ?)`, id, payload, this.now());
+      const terms = fallbackTerms(msg);
+      if (terms) {
+        const name = typeof msg.authorDisplayName === 'string' ? msg.authorDisplayName.slice(0, 100) : '';
+        this.sql.exec(
+          `INSERT OR IGNORE INTO fallback (source_message_id, payload, status, wait_ms, available_at, daily_limit, created_at) VALUES (?, ?, 'waiting', ?, ?, ?, ?)`,
+          id, JSON.stringify({ messageId: id, authorDisplayName: name, content: msg.content }), terms.waitMs, this.now() + terms.waitMs, terms.dailyLimit, this.now(),
+        );
+      }
       accepted.push(id);
     }
     return { accepted, duplicates, rejected };
@@ -347,7 +531,7 @@ export class Hub {
   daemonOutbox(limit: number): { items: RelayOutboxItem[] } {
     this.cleanup();
     const n = Math.min(Math.max(1, Number.isInteger(limit) ? limit : 20), 50);
-    const items = this.rows(`SELECT id, type, source_message_id, content, tool_calls, memory_proposals FROM outbox ORDER BY id LIMIT ?`, n).map((r): RelayOutboxItem => {
+    const items = this.rows(`SELECT id, type, source_message_id, content, tool_calls, memory_proposals, via FROM outbox ORDER BY id LIMIT ?`, n).map((r): RelayOutboxItem => {
       const id = Number(r.id);
       const type = String(r.type);
       const source_message_id = String(r.source_message_id);
@@ -382,6 +566,7 @@ export class Hub {
         ...(r.content != null ? { content: String(r.content) } : {}),
         ...(toolCalls !== undefined ? { tool_calls: toolCalls } : {}),
         ...(proposals !== undefined ? { memory_proposals: proposals } : {}),
+        ...(type === 'reply' && r.via === 'friend' ? { via: 'friend' as const } : {}),
       };
     });
     return { items };
@@ -428,10 +613,14 @@ export class Hub {
     admin_pending: number;
     outbox: number;
     muse_last_seen_at: string | null;
+    friend_last_seen_at: string | null;
   } {
     this.cleanup();
     const count = (q: string) => Number(this.rows(q)[0]?.n ?? 0);
-    const seen = this.rows(`SELECT v FROM meta WHERE k = 'muse_last_seen'`)[0]?.v;
+    const seen = (k: string) => {
+      const v = this.rows(`SELECT v FROM meta WHERE k = ?`, k)[0]?.v;
+      return typeof v === 'string' ? new Date(Number(v)).toISOString() : null;
+    };
     return {
       ok: true,
       protocol_version: PROTOCOL_VERSION,
@@ -440,7 +629,8 @@ export class Hub {
       inbox_pending: count(`SELECT COUNT(*) AS n FROM inbox WHERE status = 'pending'`),
       inbox_claimed: count(`SELECT COUNT(*) AS n FROM inbox WHERE status = 'claimed'`),
       outbox: count(`SELECT COUNT(*) AS n FROM outbox`),
-      muse_last_seen_at: typeof seen === 'string' ? new Date(Number(seen)).toISOString() : null,
+      muse_last_seen_at: seen('muse_last_seen'),
+      friend_last_seen_at: seen('friend_last_seen'),
     };
   }
 
@@ -464,22 +654,19 @@ export class Hub {
     this.sql.exec(`UPDATE inbox SET status = 'expired', payload = '{}' WHERE status = 'claimed' AND claim_until < ? AND attempts >= ?`, t, LIMITS.maxAttempts);
     for (const r of newlyExpired) {
       const id = String(r.source_message_id);
-      const already = this.rows(`SELECT 1 FROM outbox WHERE type = 'expired' AND source_message_id = ?`, id).length > 0;
-      if (!already) {
-        this.sql.exec(`INSERT INTO outbox (type, source_message_id, created_at) VALUES ('expired', ?, ?)`, id, t);
-      }
+      const handover = this.fallbackStatus(id);
+      if (handover === 'claimed') continue; // the friend's Muse is still on it
+      // Nobody left to wait for: offer it to the friend's Muse now (expireFriend sends the notice if it stays away).
+      if (handover === 'waiting') this.sql.exec(`UPDATE fallback SET available_at = MIN(available_at, ?) WHERE source_message_id = ?`, t, id);
+      else this.emitExpired(id);
     }
     this.sql.exec(`UPDATE inbox SET status = 'pending', claim_until = NULL WHERE status = 'claimed' AND claim_until < ?`, t);
     const rows = this.rows(`SELECT source_message_id, payload, attempts FROM inbox WHERE status = 'pending' ORDER BY created_at LIMIT ?`, max);
     for (const r of rows) {
       const id = String(r.source_message_id);
       this.sql.exec(`UPDATE inbox SET status = 'claimed', claim_until = ?, attempts = attempts + 1 WHERE source_message_id = ?`, t + lease * 1000, id);
-      // One latest unpulled progress item per source; replacing keeps the outbox bounded.
-      this.sql.exec(`DELETE FROM outbox WHERE source_message_id = ? AND type = 'progress'`, id);
-      this.sql.exec(
-        `INSERT INTO outbox (type, source_message_id, content, created_at) VALUES ('progress', ?, ?, ?)`,
-        id, JSON.stringify({ stage: 'claimed' }), t,
-      );
+      // Discord keeps showing the handover while the friend's Muse is on it.
+      if (this.fallbackStatus(id) !== 'claimed') this.putProgress(id, { stage: 'claimed' });
     }
     return {
       messages: rows.map((r) => ({ ...withImagePaths(JSON.parse(String(r.payload)), String(r.source_message_id)), claim: { attempt: Number(r.attempts) + 1, lease_until: new Date(t + lease * 1000).toISOString() } })),
@@ -540,6 +727,7 @@ export class Hub {
       id, content, toolCalls ? JSON.stringify(toolCalls) : null, proposals ? JSON.stringify(proposals) : null, t,
     );
     this.sql.exec(`UPDATE inbox SET status = 'done', payload = '{}' WHERE source_message_id = ?`, id); // drop content
+    this.settleFallback(id, 'done');
     return { ok: true };
   }
 
@@ -567,11 +755,8 @@ export class Hub {
     }
     this.touchMuse();
     if (status === 'done' || status === 'expired') return { ok: true }; // nothing to show for handled messages
-    this.sql.exec(`DELETE FROM outbox WHERE source_message_id = ? AND type = 'progress'`, id);
-    this.sql.exec(
-      `INSERT INTO outbox (type, source_message_id, content, created_at) VALUES ('progress', ?, ?, ?)`,
-      id, JSON.stringify(label !== undefined ? { stage, label } : { stage }), this.now(),
-    );
+    this.postponeFallback(id, stage);
+    if (this.fallbackStatus(id) !== 'claimed') this.putProgress(id, label !== undefined ? { stage, label } : { stage });
     return { ok: true };
   }
 
@@ -635,6 +820,7 @@ export class Hub {
     const t = this.now();
     this.sql.exec(`INSERT OR IGNORE INTO replied (source_message_id, created_at) VALUES (?, ?)`, id, t);
     this.sql.exec(`UPDATE inbox SET status = 'done', payload = '{}' WHERE source_message_id = ?`, id);
+    this.settleFallback(id, 'done');
     this.sql.exec(`DELETE FROM outbox WHERE source_message_id = ? AND type = 'progress'`, id);
     this.sql.exec(`INSERT INTO outbox (type, source_message_id, created_at) VALUES ('ack', ?, ?)`, id, t);
     return { ok: true };

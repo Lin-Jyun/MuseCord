@@ -5,12 +5,14 @@ import { proxyImage, type FetchLike } from './image.ts';
 export interface RouterEnv {
   DAEMON_TOKEN?: string;
   MUSE_TOKEN?: string;
+  /** Optional: lets a friend's Muse answer messages the Owner's Muse left unanswered. */
+  FRIEND_TOKEN?: string;
 }
 export type HubCall = (op: string, body: unknown, limit: number) => Promise<unknown>;
 
 export const MAX_BODY = 1_000_000;
 
-const ROUTES: Record<string, { role: 'daemon' | 'muse'; op: string }> = {
+const ROUTES: Record<string, { role: 'daemon' | 'muse' | 'friend'; op: string }> = {
   'POST /daemon/inbox': { role: 'daemon', op: 'daemon.inbox' },
   'GET /daemon/outbox': { role: 'daemon', op: 'daemon.outbox' },
   'POST /daemon/outbox/ack': { role: 'daemon', op: 'daemon.ack' },
@@ -25,6 +27,10 @@ const ROUTES: Record<string, { role: 'daemon' | 'muse'; op: string }> = {
   'GET /muse/image': { role: 'muse', op: 'muse.image' },
   'POST /muse/ack': { role: 'muse', op: 'muse.ack' },
   'GET /muse/health': { role: 'muse', op: 'health' },
+  'POST /friend/claim': { role: 'friend', op: 'friend.claim' },
+  'POST /friend/reply': { role: 'friend', op: 'friend.reply' },
+  'POST /friend/ack': { role: 'friend', op: 'friend.ack' },
+  'GET /friend/health': { role: 'friend', op: 'friend.health' },
 };
 
 export const json = (status: number, body: unknown) =>
@@ -81,7 +87,11 @@ export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchI
   const route = ROUTES[`${req.method} ${url.pathname}`];
   if (!route) return json(404, { error: 'not_found' });
   if (env.DAEMON_TOKEN && env.DAEMON_TOKEN === env.MUSE_TOKEN) return json(500, { error: 'misconfigured: DAEMON_TOKEN and MUSE_TOKEN must differ' });
-  if (!(await authorized(req, route.role === 'daemon' ? env.DAEMON_TOKEN : env.MUSE_TOKEN))) return json(401, { error: 'unauthorized' });
+  if (env.FRIEND_TOKEN && (env.FRIEND_TOKEN === env.DAEMON_TOKEN || env.FRIEND_TOKEN === env.MUSE_TOKEN)) {
+    return json(500, { error: 'misconfigured: FRIEND_TOKEN must differ from the other tokens' });
+  }
+  const expected = { daemon: env.DAEMON_TOKEN, muse: env.MUSE_TOKEN, friend: env.FRIEND_TOKEN }[route.role];
+  if (!(await authorized(req, expected))) return json(401, { error: 'unauthorized' });
 
   let body: unknown = undefined;
   if (req.method === 'POST') {
@@ -103,7 +113,11 @@ export async function handle(req: Request, env: RouterEnv, call: HubCall, fetchI
       const grant = (await call(route.op, { source_message_id: url.searchParams.get('id'), index: /^\d$/.test(n) ? Number(n) : null }, 0)) as { url: string };
       return await proxyImage(grant.url, fetchImpl);
     }
-    return json(200, await call(route.op, body, Number(url.searchParams.get('limit') ?? 20)));
+    const result = await call(route.op, body, Number(url.searchParams.get('limit') ?? 20));
+    if (route.role === 'daemon' && route.op === 'health') {
+      return json(200, { ...(result as object), friend_token_set: (env.FRIEND_TOKEN?.length ?? 0) >= 32 });
+    }
+    return json(200, result);
   } catch (err) {
     if (err instanceof HubError) return json(err.status, { error: err.message });
     const m = /^(\d{3})\|(.*)$/.exec(String((err as Error)?.message ?? ''));
