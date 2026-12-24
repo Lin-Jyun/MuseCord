@@ -33,6 +33,7 @@ export class RelayHub extends DurableObject<Env> {
         case 'friend.reply': return this.hub.friendReply(body);
         case 'friend.ack': return this.hub.friendAck(body);
         case 'friend.health': return this.hub.friendHealth();
+        case 'friend.wake': return this.hub.friendWake();
         default: throw new HubError(404, 'not found');
       }
     } catch (err) {

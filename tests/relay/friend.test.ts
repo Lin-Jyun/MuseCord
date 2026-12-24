@@ -253,7 +253,7 @@ test('router friend: a FRIEND_TOKEN equal to another token is refused; health te
   let h = await health({ ...base, FRIEND_TOKEN: F });
   assert.deepEqual([h.friend_token_set, h.friend_last_seen_at, h.features.includes('friend_fallback')], [true, null, true]);
   const own = (await (await handle(req('GET', '/friend/health', F), { ...base, FRIEND_TOKEN: F }, c)).json()) as any;
-  assert.deepEqual(own, { ok: true }, 'nothing about the owner’s queue');
+  assert.deepEqual(Object.keys(own).sort(), ['ok', 'wake_path'], 'nothing about the owner’s queue');
   h = await health({ ...base, FRIEND_TOKEN: F });
   assert.ok(h.friend_last_seen_at);
 });
@@ -279,4 +279,52 @@ test('friend: at the daily limit, a waiting message never blocks re-claiming one
   assert.deepEqual(s.friend({ lease_seconds: 60 }).map((m) => m.messageId), [ID2]);
   s.tick(MIN + 1);
   assert.deepEqual(s.friend().map((m) => m.messageId), [ID2], 'its lease lapsed; the older one is over the limit');
+});
+
+// ---------------------------------------------------------------- wake URL (polled by a hook script that holds no credentials)
+test('friend wake: says only that something is waiting; same signal until it is taken; respects wait and limit', () => {
+  const s = setup();
+  const lim = { fallback: { wait_seconds: 180, daily_limit: 1 } };
+  s.hub.daemonInbox({ messages: [msg(ID, lim)] });
+  assert.equal(s.hub.health().friend_last_seen_at, null);
+  assert.deepEqual(s.hub.friendWake(), { signal: null });
+  assert.ok(s.hub.health().friend_last_seen_at, 'polling the wake URL counts as online');
+  s.tick(3 * MIN);
+  const first = s.hub.friendWake();
+  assert.match(first.signal!, /^[0-9]+-[0-9]+$/);
+  assert.deepEqual(Object.keys(first), ['signal']);
+  assert.deepEqual(s.hub.friendWake(), first, 'a model that cannot run is not woken again and again');
+  assert.equal(s.items().length, 0, 'looking hands nothing over');
+  s.friend({ lease_seconds: 60 });
+  assert.equal(s.hub.friendWake().signal, null, 'being answered');
+  s.tick(MIN + 1);
+  const again = s.hub.friendWake().signal;
+  assert.ok(again && again !== first.signal, 'lease lapsed: a new signal');
+  s.friend();
+  s.hub.friendReply({ source_message_id: ID, content: 'ok' });
+  s.hub.daemonInbox({ messages: [msg(ID2, lim)] });
+  s.tick(3 * MIN);
+  assert.equal(s.hub.friendWake().signal, null, 'over the daily limit');
+});
+
+test('router friend wake: the path comes from /friend/health, needs no token, and dies with FRIEND_TOKEN', async () => {
+  let t = 1_000_000_000;
+  const hub = new Hub(memSql(), () => t);
+  const base = call(hub);
+  const c = async (op: string, body: unknown) => (op === 'friend.wake' ? hub.friendWake() : base(op, body));
+  const env = { DAEMON_TOKEN: D, MUSE_TOKEN: M, FRIEND_TOKEN: F };
+  const { wake_path } = (await (await handle(req('GET', '/friend/health', F), env, c)).json()) as any;
+  assert.match(wake_path, /^\/friend\/wake\/[0-9a-f]{32}$/);
+  assert.ok(!wake_path.includes(F.slice(0, 8)));
+  const get = (path: string, e: object = env, method = 'GET') => handle(new Request('https://r.example.dev' + path, { method }), e, c);
+  assert.equal((await get(wake_path)).status, 204);
+  hub.daemonInbox({ messages: [msg(ID)] });
+  t += 3 * MIN;
+  const hit = await get(wake_path);
+  assert.equal(hit.status, 200);
+  assert.deepEqual(Object.keys((await hit.json()) as object), ['signal']);
+  assert.equal((await get('/friend/wake/' + '0'.repeat(32))).status, 401);
+  assert.equal((await get(wake_path, { ...env, FRIEND_TOKEN: 'x'.repeat(64) })).status, 401);
+  assert.equal((await get(wake_path, { DAEMON_TOKEN: D, MUSE_TOKEN: M })).status, 401);
+  assert.equal((await get(wake_path, env, 'POST')).status, 404);
 });

@@ -26,7 +26,8 @@ MuseCord（你的電腦）與 Muse（雲端代理）之間的中繼。雙方都�
 | `POST /friend/claim` | 朋友的 Muse | `{ max?: 1–5 (1), lease_seconds?: 15–600 (120) }` | `{ messages: [{ messageId, authorDisplayName, content, claim: { lease_until } }] }` |
 | `POST /friend/reply` | 朋友的 Muse | `{ source_message_id, content }`（≤ 20000 字，只收文字） | `{ ok }`；已有人回覆 `409`，逾時 `410` |
 | `POST /friend/ack` | 朋友的 Muse | `{ source_message_id }`（不代答） | `{ ok }`；原本的 Muse 仍可回覆 |
-| `GET /friend/health` | 朋友的 Muse | — | `{ ok }` |
+| `GET /friend/health` | 朋友的 Muse | — | `{ ok, wake_path }` |
+| `GET /friend/wake/<key>` | 朋友的 Muse 的 hook 腳本 | 不需要金鑰；完整路徑由 `/friend/health` 的 `wake_path` 提供 | 沒有訊息 `204`；有訊息 `{ signal }`，不含任何內容 |
 
 `MuseInboundMessage` 欄位：`messageId, channelId, guildId, authorId, authorDisplayName, isDM, trustScope ("owner"|"friend"|"public"), conversationKey, content, timestamp, persona ({ id, name, emoji, prompt } | null)`；v0.3.0 另可帶 `visibility`、`privacyContext`、`memoryPolicy`；附圖時另帶 `attachments`（`[{ id, filename, contentType, size, width, height, url }]`，最多 4 張，只有 Discord CDN 連結、不含圖片本體）；`/muse/claim` 會拿掉 `url`，改給 `imagePath`。`/daemon/inbox` 會以 400 拒絕 `kind: "memory_admin"`（管理任務只走 `/daemon/admin`，舊 watcher 的 `/muse/claim` 永遠看不到）。
 

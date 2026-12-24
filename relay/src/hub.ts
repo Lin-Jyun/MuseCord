@@ -421,6 +421,29 @@ export class Hub {
     this.sql.exec(`INSERT INTO meta (k, v) VALUES ('friend_last_seen', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, String(this.now()));
   }
 
+  /** Messages the friend's Muse may take right now, already-taken ones first, within the daily limit. */
+  private friendReady(t: number, max: number): Record<string, unknown>[] {
+    const rows = this.rows(
+      `SELECT source_message_id, payload, daily_limit, offered_at, claim_until FROM fallback
+       WHERE (status = 'waiting' AND available_at <= ?) OR (status = 'claimed' AND claim_until < ?)
+       ORDER BY offered_at IS NULL, created_at LIMIT ?`,
+      t, t, max,
+    );
+    let used = Number(this.rows(`SELECT COUNT(*) AS n FROM fallback WHERE offered_at > ?`, t - 86_400_000)[0].n);
+    return rows.filter((r) => r.offered_at != null || used++ < Number(r.daily_limit));
+  }
+
+  /**
+   * Polled by a hook script without credentials, so the friend's model only wakes up when needed.
+   * The signal changes only when a taken message is offered again; it never carries any content.
+   */
+  friendWake(): { signal: string | null } {
+    this.cleanup();
+    this.touchFriend();
+    const r = this.friendReady(this.now(), 1)[0];
+    return { signal: r ? `${r.source_message_id}-${r.claim_until ?? 0}` : null };
+  }
+
   /** Lease messages the Owner's Muse left unanswered (text only, within the daily limit). */
   friendClaim(body: unknown): { messages: unknown[] } {
     const b = (body ?? {}) as { max?: unknown; lease_seconds?: unknown };
@@ -429,19 +452,10 @@ export class Hub {
     this.cleanup();
     this.touchFriend();
     const t = this.now();
-    const rows = this.rows(
-      `SELECT source_message_id, payload, daily_limit, offered_at FROM fallback
-       WHERE (status = 'waiting' AND available_at <= ?) OR (status = 'claimed' AND claim_until < ?)
-       ORDER BY offered_at IS NULL, created_at LIMIT ?`,
-      t, t, max,
-    );
-    let used = Number(this.rows(`SELECT COUNT(*) AS n FROM fallback WHERE offered_at > ?`, t - 86_400_000)[0].n);
     const messages: unknown[] = [];
-    for (const r of rows) {
+    for (const r of this.friendReady(t, max)) {
       const id = String(r.source_message_id);
       const first = r.offered_at == null;
-      if (first && used >= Number(r.daily_limit)) continue;
-      if (first) used++;
       const until = t + lease * 1000;
       this.sql.exec(`UPDATE fallback SET status = 'claimed', offered_at = COALESCE(offered_at, ?), claim_until = ? WHERE source_message_id = ?`, t, until, id);
       if (first) this.putProgress(id, { stage: 'handover' });
