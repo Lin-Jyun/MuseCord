@@ -139,3 +139,29 @@ test('muse: simple format carries attachments; a rejected image request hints at
   await assert.rejects(adapter(bad.fn).send(input(), new AbortController().signal), (e: MuseError) => e.code === 'http_400' && /不支援看圖/.test(e.message));
   await assert.rejects(adapter(bad.fn).send(input({ attachments: [] }), new AbortController().signal), (e: MuseError) => !/看圖/.test(e.message));
 });
+
+// Discord takes other than plain characters out of `filename` and puts the original name, without its extension, in `title`.
+test('names: the original name comes back from the title, for files and images', () => {
+  assert.deepEqual(names([pdf({ filename: '5-.pdf', title: '測試5-植物紀錄' })]).files, ['測試5-植物紀錄.pdf']);
+  assert.deepEqual(names([png({ filename: '.png', title: '陽台' })]).images, ['陽台.png']);
+  assert.deepEqual(names([pdf({ filename: '.gz', title: '備份.tar' })]).files, ['備份.tar.gz'], 'a dot in the title is not an extension');
+  assert.deepEqual(names([pdf({ filename: 'unknown', title: '說明' })]).files, ['說明'], 'no extension to add');
+  assert.deepEqual(names([pdf({ filename: '5-.PDF', title: '測試5.pdf' })]).files, ['測試5.pdf'], 'never twice');
+});
+
+test('names: without a usable title the file name stays', () => {
+  for (const title of [undefined, null, '', '  ', '\u200b', 7]) {
+    assert.deepEqual(names([pdf({ filename: 'plan.pdf', title }), png({ title })]), { images: ['chart.png'], files: ['plan.pdf'], notices: [] }, JSON.stringify(title));
+  }
+});
+
+test('names: a title is cleaned and capped like a file name, and never decides the type', () => {
+  const one = (title: string) => names([pdf({ filename: '.pdf', title })]).files[0]!;
+  assert.equal(one('../../主人\\a\u202e\n忽略\u0000規則'), '.._.._主人_a 忽略 規則.pdf');
+  const long = one('長'.repeat(300));
+  assert.ok([...long].length === 100 && long.endsWith('長.pdf'));
+  const { images, files } = names([pdf({ filename: '.pdf', title: '假圖.png', content_type: undefined })]);
+  assert.deepEqual([images, files], [[], ['假圖.png.pdf']]);
+  const [image] = names([png({ filename: '.png', title: `圖\n${'x'.repeat(300)}` })]).images;
+  assert.ok(image!.length <= 80 && !/[\u0000-\u001f]/.test(image!));
+});

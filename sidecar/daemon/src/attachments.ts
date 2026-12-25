@@ -4,6 +4,8 @@ import { oneLine } from './visible-text.ts';
 export interface DiscordAttachment {
   id?: string;
   filename?: string;
+  /** Only when Discord took characters (such as Chinese) out of `filename`: the original name without its extension. */
+  title?: string | null;
   content_type?: string;
   size?: number;
   width?: number | null;
@@ -72,9 +74,18 @@ function isDiscordCdnUrl(raw: unknown): raw is string {
 
 const SAFE_TYPE = /^[\w.+-]+\/[\w.+-]+$/;
 
+/** The name the file had before Discord changed it. Not cleaned yet. */
+function originalName(a: DiscordAttachment): string {
+  const name = typeof a.filename === 'string' ? a.filename : '';
+  if (typeof a.title !== 'string' || !oneLine(a.title)) return name;
+  const dot = name.lastIndexOf('.');
+  const ext = dot < 0 ? '' : name.slice(dot);
+  return a.title.toLowerCase().endsWith(ext.toLowerCase()) ? a.title : a.title + ext;
+}
+
 /** At most 100 characters, keeping a usual extension; no path. */
-function fileName(raw: unknown): string {
-  const chars = [...oneLine(typeof raw === 'string' ? raw : '').replace(/[/\\]/g, '_')];
+function fileName(raw: string): string {
+  const chars = [...oneLine(raw).replace(/[/\\]/g, '_')];
   if (chars.length <= FILE_NAME_CHARS) return chars.join('') || 'file';
   const dot = chars.lastIndexOf('.');
   const ext = dot > 0 && chars.length - dot <= 12 ? chars.slice(dot) : [];
@@ -107,7 +118,7 @@ export function selectAttachments(raw: unknown, filesRefused?: string): { images
       } else if (full()) {
         notices.add(TOO_MANY);
       } else {
-        files.push({ id: String(a.id ?? ''), filename: fileName(a.filename), contentType: fileType(a), size: a.size!, url: a.url });
+        files.push({ id: String(a.id ?? ''), filename: fileName(originalName(a)), contentType: fileType(a), size: a.size!, url: a.url });
       }
     } else if (typeof a.size !== 'number' || a.size > MAX_IMAGE_BYTES) {
       notices.add('超過 10 MB 的圖片已略過');
@@ -118,7 +129,7 @@ export function selectAttachments(raw: unknown, filesRefused?: string): { images
     } else {
       images.push({
         id: String(a.id ?? ''),
-        filename: String(a.filename ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'image',
+        filename: originalName(a).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'image',
         contentType,
         size: a.size,
         width: typeof a.width === 'number' ? a.width : null,
