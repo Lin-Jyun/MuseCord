@@ -14,8 +14,31 @@ export const GUILD_ID = '400000000000000004';
 export const OTHER_GUILD_ID = '500000000000000005';
 export const CHANNEL_ID = '600000000000000006';
 
-export function tmpDir(prefix = 'musecord-test-'): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+let tmpRoot: string | null = null;
+
+const remove = (dir: string) => {
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* still open: a later run removes it */ }
+};
+
+function running(pid: number): boolean {
+  try { return process.kill(pid, 0); } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/**
+ * A new folder that disappears with this process. All of them lie in one folder named after the
+ * process, so that the next run can remove what a killed process or an open database left behind.
+ */
+export function tmpDir(prefix = 'dir-'): string {
+  if (!tmpRoot) {
+    for (const name of fs.readdirSync(os.tmpdir())) {
+      const pid = /^musecord-test-(\d+)-/.exec(name)?.[1];
+      if (pid && !running(Number(pid))) remove(path.join(os.tmpdir(), name));
+    }
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `musecord-test-${process.pid}-`));
+    process.on('exit', () => remove(root));
+    tmpRoot = root;
+  }
+  return fs.mkdtempSync(path.join(tmpRoot, prefix));
 }
 
 export type FetchCall = { url: string; init: RequestInit; body: any };

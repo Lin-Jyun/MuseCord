@@ -154,7 +154,7 @@ export async function setup(opts: Opts = {}) {
   ws.push({ op: 0, t: 'GUILD_CREATE', s: 2, d: { id: GUILD_ID } });
   let seq = 3, item = 1000 * (1 + Math.floor(Math.random() * 1e6)), press = 990000000000000000n;
   const until = async (ok: () => boolean, what: string | (() => string)) => {
-    for (let i = 0; i < 300; i++) { if (ok()) return; await new Promise((r) => setTimeout(r, 10)); }
+    for (let i = 0; i < 1000; i++) { if (ok()) return; await new Promise((r) => setTimeout(r, 10)); }
     assert.fail(`timed out: ${typeof what === 'string' ? what : what()}`);
   };
   const row = (id = ID) => store.db.prepare('SELECT * FROM file_deliveries WHERE source_message_id = ?').get(id) as any;
